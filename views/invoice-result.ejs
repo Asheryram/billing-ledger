@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Payment <%= invoice.status === 'paid' ? 'Successful' : 'Status' %></title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+  <div class="container narrow">
+    <div class="card center">
+      <% if (invoice.status === 'paid') { %>
+        <div class="icon-circle success">✓</div>
+        <h1>Payment successful</h1>
+        <p class="muted">Thanks, <%= invoice.client_name %>! Your payment of
+          <strong><%= (invoice.amount / 100).toFixed(2) %> <%= invoice.currency %></strong>
+          to <%= businessName %> has been received.</p>
+        <p class="invoice-number-pill"><%= invoice.invoice_number %></p>
+      <% } else { %>
+        <div class="icon-circle pending">?</div>
+        <h1>Payment not confirmed</h1>
+        <p class="muted">We couldn't confirm this payment yet. If money left your account, it may still be
+          processing — please check back shortly, or contact <%= businessName %> directly.</p>
+        <a class="btn" href="/pay/<%= invoice.id %>">Try again</a>
+      <% } %>
+    </div>
+  </div>
+</body>
+</html>

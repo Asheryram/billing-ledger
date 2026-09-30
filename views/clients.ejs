@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Clients — <%= businessName %></title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+  <div class="app-shell">
+    <%- include('partials/sidebar', { active: 'clients' }) %>
+    <main class="app-main">
+      <div class="container">
+        <h1>Clients</h1>
+
+        <div class="card">
+          <h2>New client</h2>
+          <form method="POST" action="/admin/clients">
+            <label>Name
+              <input type="text" name="name" required>
+            </label>
+            <label>Email
+              <input type="email" name="email" required>
+            </label>
+            <label>Note (optional)
+              <input type="text" name="note" placeholder="e.g. prefers WhatsApp, met via referral">
+            </label>
+            <button type="submit">Add client</button>
+          </form>
+        </div>
+
+        <div class="card">
+          <h2>All clients</h2>
+          <% if (clients.length === 0) { %>
+            <p class="empty-state">No clients yet. Add one above.</p>
+          <% } else { %>
+            <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Name</th>
+                  <th>Projects</th>
+                  <th>Paid</th>
+                  <th>Outstanding</th>
+                  <th></th>
+                </tr>
+              </thead>
+              <tbody>
+                <% clients.forEach(c => { %>
+                  <tr>
+                    <td>
+                      <div class="client-row">
+                        <span class="avatar"><%= c.name.charAt(0).toUpperCase() %></span>
+                        <div>
+                          <div><%= c.name %></div>
+                          <div class="muted" style="font-size:0.8rem"><%= c.email %></div>
+                        </div>
+                      </div>
+                    </td>
+                    <td><%= c.project_count %></td>
+                    <td><%= money(c.total_paid) %> <%= currency %></td>
+                    <td><%= money(c.total_outstanding) %> <%= currency %></td>
+                    <td><a class="btn-secondary btn btn-sm" href="/admin/clients/<%= c.id %>">View</a></td>
+                  </tr>
+                <% }) %>
+              </tbody>
+            </table>
+            </div>
+          <% } %>
+        </div>
+      </div>
+    </main>
+  </div>
+</body>
+</html>

@@ -1,0 +1,148 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title><%= clientRecord.name %> — <%= businessName %></title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+  <div class="app-shell">
+    <%- include('partials/sidebar', { active: 'clients' }) %>
+    <main class="app-main">
+      <div class="container">
+        <h1><%= clientRecord.name %></h1>
+        <p class="subtitle"><%= clientRecord.email %><% if (clientRecord.note) { %> · <%= clientRecord.note %><% } %></p>
+
+        <p><a href="/admin/clients">&larr; All clients</a></p>
+
+        <details class="edit-project">
+          <summary>Edit client</summary>
+          <div class="edit-form">
+            <form method="POST" action="/admin/clients/<%= clientRecord.id %>/edit">
+              <label>Name
+                <input type="text" name="name" value="<%= clientRecord.name %>" required>
+              </label>
+              <label>Email
+                <input type="email" name="email" value="<%= clientRecord.email %>" required>
+              </label>
+              <label>Note (optional)
+                <input type="text" name="note" value="<%= clientRecord.note || '' %>">
+              </label>
+              <button type="submit" class="btn-sm">Save changes</button>
+            </form>
+          </div>
+        </details>
+
+        <% const totalPaid = invoices.filter(i => i.status === 'paid').reduce((s, i) => s + i.amount, 0);
+           const totalOutstanding = invoices.filter(i => i.status === 'pending').reduce((s, i) => s + i.amount, 0); %>
+        <div class="card">
+          <div class="stat-row">
+            <div class="stat">
+              <div class="stat-label">Total paid</div>
+              <div class="stat-value"><%= money(totalPaid) %> <%= currency %></div>
+            </div>
+            <div class="stat">
+              <div class="stat-label">Outstanding</div>
+              <div class="stat-value"><%= money(totalOutstanding) %> <%= currency %></div>
+            </div>
+            <div class="stat">
+              <div class="stat-label">Projects</div>
+              <div class="stat-value"><%= projects.length %></div>
+            </div>
+          </div>
+        </div>
+
+        <div class="card">
+          <h2>Projects</h2>
+          <% if (projects.length === 0) { %>
+            <p class="empty-state">No projects yet for this client.</p>
+          <% } else { %>
+            <% projects.forEach(p => { %>
+              <div class="project-row">
+                <div class="project-row-head">
+                  <div class="project-row-title"><%= p.name %></div>
+                  <div class="project-row-meta">
+                    <span class="status-pill status-<%= p.status %>"><%= p.status.replace('_', ' ') %></span>
+                    <% if (p.link) { %><a href="<%= p.link %>" target="_blank" rel="noopener" class="muted" style="font-size:0.85rem">Open link &#8599;</a><% } %>
+                  </div>
+                </div>
+                <details class="edit-project">
+                  <summary>Edit</summary>
+                  <div class="edit-form">
+                    <form method="POST" action="/admin/clients/<%= clientRecord.id %>/projects/<%= p.id %>">
+                      <label>Name
+                        <input type="text" name="name" value="<%= p.name %>" required>
+                      </label>
+                      <label>Repo or site link
+                        <input type="url" name="link" value="<%= p.link || '' %>" placeholder="https://github.com/you/project">
+                      </label>
+                      <label>Status
+                        <select name="status">
+                          <option value="active" <%= p.status === 'active' ? 'selected' : '' %>>Active</option>
+                          <option value="on_hold" <%= p.status === 'on_hold' ? 'selected' : '' %>>On hold</option>
+                          <option value="done" <%= p.status === 'done' ? 'selected' : '' %>>Done</option>
+                        </select>
+                      </label>
+                      <button type="submit" class="btn-sm">Save changes</button>
+                    </form>
+                  </div>
+                </details>
+              </div>
+            <% }) %>
+          <% } %>
+
+          <h3>Add a project</h3>
+          <form method="POST" action="/admin/clients/<%= clientRecord.id %>/projects">
+            <label>Name
+              <input type="text" name="name" required>
+            </label>
+            <label>Repo or site link (optional)
+              <input type="url" name="link" placeholder="https://github.com/you/project">
+            </label>
+            <button type="submit">Add project</button>
+          </form>
+        </div>
+
+        <div class="card">
+          <h2>Invoices</h2>
+          <% if (invoices.length === 0) { %>
+            <p class="empty-state">No invoices yet for this client. <a href="/admin/invoices">Create one</a>.</p>
+          <% } else { %>
+            <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Reference</th>
+                  <th>Description</th>
+                  <th>Amount</th>
+                  <th>Status</th>
+                </tr>
+              </thead>
+              <tbody>
+                <% invoices.forEach(inv => { %>
+                  <tr>
+                    <td><%= inv.invoice_number %></td>
+                    <td><%= inv.description || '—' %></td>
+                    <td><%= money(inv.amount) %> <%= inv.currency %></td>
+                    <td>
+                      <% if (inv.status === 'paid') { %>
+                        <span class="badge badge-paid">Paid</span>
+                      <% } else if (inv.status === 'canceled') { %>
+                        <span class="badge badge-canceled">Canceled</span>
+                      <% } else { %>
+                        <span class="badge badge-pending">Pending</span>
+                      <% } %>
+                    </td>
+                  </tr>
+                <% }) %>
+              </tbody>
+            </table>
+            </div>
+          <% } %>
+        </div>
+      </div>
+    </main>
+  </div>
+</body>
+</html>

@@ -1,0 +1,191 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Invoices — <%= businessName %></title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+  <div class="app-shell">
+    <%- include('partials/sidebar', { active: 'invoices' }) %>
+    <main class="app-main">
+      <div class="container">
+        <h1>Invoices</h1>
+
+        <div class="card">
+          <div class="stat-row">
+            <div class="stat">
+              <div class="stat-label">Total paid</div>
+              <div class="stat-value"><%= money(stats.total_paid) %> <%= currency %></div>
+            </div>
+            <div class="stat">
+              <div class="stat-label">Outstanding</div>
+              <div class="stat-value"><%= money(stats.total_outstanding) %> <%= currency %></div>
+            </div>
+            <div class="stat">
+              <div class="stat-label">Invoices</div>
+              <div class="stat-value"><%= stats.total_count %></div>
+            </div>
+          </div>
+        </div>
+
+        <div class="card">
+          <h2>New invoice</h2>
+          <% if (clients.length === 0) { %>
+            <p class="muted">You need at least one client before you can create an invoice.
+              <a href="/admin/clients">Add a client</a>.</p>
+          <% } else { %>
+            <form method="POST" action="/admin/invoices">
+              <label>Client
+                <select name="clientId" required>
+                  <option value="">Select a client…</option>
+                  <% clients.forEach(c => { %>
+                    <option value="<%= c.id %>"><%= c.name %> (<%= c.email %>)</option>
+                  <% }) %>
+                </select>
+              </label>
+              <label>Project (optional)
+                <select name="projectId">
+                  <option value="">No project</option>
+                  <% projects.forEach(p => { %>
+                    <option value="<%= p.id %>"><%= p.client_name %> — <%= p.name %></option>
+                  <% }) %>
+                </select>
+              </label>
+              <label>What's this for?
+                <input type="text" name="description" placeholder="e.g. Website design — March invoice">
+              </label>
+              <label>Amount (<%= currency %>)
+                <input type="number" name="amount" min="1" step="0.01" required>
+              </label>
+              <button type="submit">Create invoice &amp; get link</button>
+            </form>
+          <% } %>
+        </div>
+
+        <div class="card">
+          <h2>All invoices</h2>
+
+          <% const qSuffix = q ? '&q=' + encodeURIComponent(q) : ''; %>
+          <div class="filter-bar">
+            <div class="top-nav" style="margin-bottom:0">
+              <a href="/admin/invoices<%= q ? '?q=' + encodeURIComponent(q) : '' %>" class="<%= !status ? 'active' : '' %>">All</a>
+              <a href="/admin/invoices?status=pending<%= qSuffix %>" class="<%= status === 'pending' ? 'active' : '' %>">Pending</a>
+              <a href="/admin/invoices?status=paid<%= qSuffix %>" class="<%= status === 'paid' ? 'active' : '' %>">Paid</a>
+              <a href="/admin/invoices?status=canceled<%= qSuffix %>" class="<%= status === 'canceled' ? 'active' : '' %>">Canceled</a>
+            </div>
+            <form method="GET" action="/admin/invoices" class="search-form">
+              <% if (status) { %><input type="hidden" name="status" value="<%= status %>"><% } %>
+              <input type="search" name="q" value="<%= q %>" placeholder="Search client, reference, description…">
+              <button type="submit" class="btn-secondary btn-sm">Search</button>
+              <% if (status || q) { %><a href="/admin/invoices" class="btn-secondary btn-sm">Clear</a><% } %>
+            </form>
+          </div>
+
+          <% if (invoices.length === 0) { %>
+            <p class="empty-state"><% if (status || q) { %>No invoices match this filter.<% } else { %>No invoices yet. Create one above.<% } %></p>
+          <% } else { %>
+            <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Reference</th>
+                  <th>Client</th>
+                  <th>Description</th>
+                  <th>Amount</th>
+                  <th>Status</th>
+                  <th>Link</th>
+                  <th></th>
+                </tr>
+              </thead>
+              <tbody>
+                <% invoices.forEach(inv => { %>
+                  <tr>
+                    <td><%= inv.invoice_number %></td>
+                    <td>
+                      <% if (inv.client_id) { %>
+                        <div><a href="/admin/clients/<%= inv.client_id %>"><%= inv.client_name %></a></div>
+                      <% } else { %>
+                        <div><%= inv.client_name %></div>
+                      <% } %>
+                      <div class="muted" style="font-size:0.8rem"><%= inv.client_email %></div>
+                    </td>
+                    <td><%= inv.description || '—' %></td>
+                    <td><%= money(inv.amount) %> <%= inv.currency %></td>
+                    <td>
+                      <% if (inv.status === 'paid') { %>
+                        <span class="badge badge-paid">Paid</span>
+                      <% } else if (inv.status === 'canceled') { %>
+                        <span class="badge badge-canceled">Canceled</span>
+                      <% } else { %>
+                        <span class="badge badge-pending">Pending</span>
+                      <% } %>
+                    </td>
+                    <td style="min-width:220px">
+                      <% if (inv.status === 'pending') { %>
+                        <div class="link-row">
+                          <input type="text" readonly value="<%= baseUrl %>/pay/<%= inv.id %>" onclick="this.select()">
+                          <button type="button" class="btn-secondary btn-sm" onclick="copyLink(this)">Copy</button>
+                        </div>
+                      <% } else { %>
+                        <span class="muted">—</span>
+                      <% } %>
+                    </td>
+                    <td>
+                      <% if (inv.status === 'pending') { %>
+                        <details class="edit-project" style="display:inline-block;margin-right:6px">
+                          <summary>Mark as paid</summary>
+                          <div class="edit-form">
+                            <p class="muted" style="margin-top:0;font-size:0.82rem">For payment that came in outside Paystack — cash, bank transfer, mobile money sent directly.</p>
+                            <form method="POST" action="/admin/invoices/<%= inv.id %>/mark-paid" onsubmit="return confirm('Mark this invoice as paid? This can\'t be undone.')">
+                              <label>How did they pay? (optional)
+                                <input type="text" name="note" placeholder="e.g. Cash, Bank transfer, Momo direct">
+                              </label>
+                              <button type="submit" class="btn-success btn-sm">Confirm paid</button>
+                            </form>
+                          </div>
+                        </details>
+                        <form method="POST" action="/admin/invoices/<%= inv.id %>/cancel" onsubmit="return confirm('Cancel this invoice? The link will stop working.')" style="display:inline-block;margin-right:6px">
+                          <button type="submit" class="btn-danger btn-sm">Cancel</button>
+                        </form>
+                        <details class="edit-project" style="display:inline-block">
+                          <summary>Edit</summary>
+                          <div class="edit-form">
+                            <form method="POST" action="/admin/invoices/<%= inv.id %>/edit">
+                              <label>What's this for?
+                                <input type="text" name="description" value="<%= inv.description || '' %>">
+                              </label>
+                              <label>Amount (<%= inv.currency %>)
+                                <input type="number" name="amount" min="1" step="0.01" value="<%= (inv.amount / 100).toFixed(2) %>" required>
+                              </label>
+                              <button type="submit" class="btn-sm">Save changes</button>
+                            </form>
+                          </div>
+                        </details>
+                      <% } %>
+                    </td>
+                  </tr>
+                <% }) %>
+              </tbody>
+            </table>
+            </div>
+          <% } %>
+        </div>
+      </div>
+    </main>
+  </div>
+
+  <script>
+    function copyLink(btn) {
+      const input = btn.previousElementSibling;
+      input.select();
+      navigator.clipboard.writeText(input.value).then(() => {
+        const original = btn.textContent;
+        btn.textContent = 'Copied!';
+        setTimeout(() => { btn.textContent = original; }, 1500);
+      });
+    }
+  </script>
+</body>
+</html>

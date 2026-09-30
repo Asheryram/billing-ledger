@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Invoice from <%= businessName %></title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+  <div class="container narrow">
+    <div class="card center">
+      <p class="subtitle" style="margin-bottom:0">Invoice from</p>
+      <h1><%= businessName %></h1>
+      <p class="invoice-number-pill"><%= invoice.invoice_number %></p>
+
+      <% if (error) { %><p class="error"><%= error %></p><% } %>
+
+      <% if (invoice.status === 'canceled') { %>
+        <p class="muted">This invoice has been canceled and is no longer payable.</p>
+      <% } else if (invoice.status === 'paid') { %>
+        <p class="muted">This invoice has already been paid. Thank you!</p>
+      <% } else { %>
+        <hr class="divider">
+        <div style="text-align:left">
+          <div class="invoice-line"><span class="label">Billed to</span><span><%= invoice.client_name %></span></div>
+          <% if (invoice.description) { %>
+            <div class="invoice-line"><span class="label">For</span><span><%= invoice.description %></span></div>
+          <% } %>
+        </div>
+        <div class="amount-display"><%= (invoice.amount / 100).toFixed(2) %> <%= invoice.currency %></div>
+        <a class="btn" href="/pay/<%= invoice.id %>/start" style="width:100%">Pay now</a>
+        <p class="trust-note">🔒 Secured by Paystack</p>
+      <% } %>
+    </div>
+  </div>
+</body>
+</html>

@@ -1,0 +1,868 @@
+const path = require('path');
+const crypto = require('crypto');
+const { createClient } = require('@libsql/client');
+const { hashPassword } = require('./password');
+
+// With TURSO_DATABASE_URL set, this talks to a real Turso database over the
+// network. Without it, it falls back to a local libSQL file — same client,
+// same SQL, so local dev needs no external account.
+const client = process.env.TURSO_DATABASE_URL
+  ? createClient({
+      url: process.env.TURSO_DATABASE_URL,
+      authToken: process.env.TURSO_AUTH_TOKEN,
+    })
+  : createClient({ url: `file:${path.join(__dirname, '..', 'data', 'invoices.db')}` });
+
+const INVOICE_PREFIX = process.env.INVOICE_PREFIX || 'SAGEINV';
+
+async function init() {
+  await client.execute(`
+    CREATE TABLE IF NOT EXISTS clients (
+      id TEXT PRIMARY KEY,
+      name TEXT NOT NULL,
+      email TEXT NOT NULL,
+      note TEXT,
+      created_at TEXT NOT NULL
+    )
+  `);
+
+  await client.execute(`
+    CREATE TABLE IF NOT EXISTS projects (
+      id TEXT PRIMARY KEY,
+      client_id TEXT NOT NULL REFERENCES clients(id),
+      name TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'active',
+      link TEXT,
+      created_at TEXT NOT NULL
+    )
+  `);
+
+  await client.execute(`
+    CREATE TABLE IF NOT EXISTS invoices (
+      id TEXT PRIMARY KEY,
+      invoice_number TEXT NOT NULL UNIQUE,
+      client_id TEXT REFERENCES clients(id),
+      project_id TEXT REFERENCES projects(id),
+      client_name TEXT NOT NULL,
+      client_email TEXT NOT NULL,
+      description TEXT,
+      amount INTEGER NOT NULL,
+      currency TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'pending',
+      last_reference TEXT,
+      paystack_reference TEXT,
+      created_at TEXT NOT NULL,
+      paid_at TEXT
+    )
+  `);
+
+  // What kind of money movement this is (Rent, Salary, Gift, ...).
+  await client.execute(`
+    CREATE TABLE IF NOT EXISTS categories (
+      id TEXT PRIMARY KEY,
+      name TEXT NOT NULL,
+      type TEXT NOT NULL,
+      created_at TEXT NOT NULL,
+      UNIQUE(name, type)
+    )
+  `);
+
+  // Who's on the other side of it (a person or entity) — independent of
+  // category, and independent of which phone number/account they used, so
+  // "Q" stays "Q" no matter which of her numbers a transfer came from.
+  await client.execute(`
+    CREATE TABLE IF NOT EXISTS parties (
+      id TEXT PRIMARY KEY,
+      name TEXT NOT NULL UNIQUE,
+      note TEXT,
+      created_at TEXT NOT NULL
+    )
+  `);
+
+  await client.execute(`
+    CREATE TABLE IF NOT EXISTS transactions (
+      id TEXT PRIMARY KEY,
+      type TEXT NOT NULL,
+      category TEXT NOT NULL,
+      category_id TEXT REFERENCES categories(id),
+      party TEXT,
+      party_id TEXT REFERENCES parties(id),
+      amount INTEGER NOT NULL,
+      currency TEXT NOT NULL,
+      description TEXT,
+      occurred_at TEXT NOT NULL,
+      invoice_id TEXT REFERENCES invoices(id),
+      created_at TEXT NOT NULL
+    )
+  `);
+
+  // Singleton row (id is always 1) holding the admin password hash. Seeded
+  // from ADMIN_PASSWORD on first run; after that, ADMIN_PASSWORD in .env has
+  // no further effect — changing the password means using "change password"
+  // or the emailed reset link, both of which update this row instead.
+  await client.execute(`
+    CREATE TABLE IF NOT EXISTS admin_credentials (
+      id INTEGER PRIMARY KEY CHECK (id = 1),
+      password_hash TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    )
+  `);
+
+  // Tokens are stored as a SHA-256 hash, never the raw value, so a database
+  // leak alone can't be used to reset the password.
+  await client.execute(`
+    CREATE TABLE IF NOT EXISTS password_reset_requests (
+      id TEXT PRIMARY KEY,
+      token_hash TEXT NOT NULL UNIQUE,
+      created_at TEXT NOT NULL,
+      expires_at TEXT NOT NULL,
+      used_at TEXT
+    )
+  `);
+
+  // Best-effort migration for a database created before clients/projects, or
+  // categories/parties, existed — CREATE TABLE IF NOT EXISTS above won't add
+  // columns to a table that already exists without them.
+  for (const stmt of [
+    'ALTER TABLE invoices ADD COLUMN client_id TEXT',
+    'ALTER TABLE invoices ADD COLUMN project_id TEXT',
+    'ALTER TABLE transactions ADD COLUMN category_id TEXT',
+    'ALTER TABLE transactions ADD COLUMN party TEXT',
+    'ALTER TABLE transactions ADD COLUMN party_id TEXT',
+  ]) {
+    try {
+      await client.execute(stmt);
+    } catch (err) {
+      // Column already exists — fine.
+    }
+  }
+
+  await seedDefaultCategories();
+  await seedAdminCredentials();
+}
+
+// ADMIN_PASSWORD is honored if set (handy for local dev), but nothing
+// requires it — with no env var, a random password is generated so no
+// known/default credential ever exists. Either way, this only matters once:
+// after the first row is inserted, the real password lives in the database
+// and .env has no further effect — use "Forgot password?" to change it.
+async function seedAdminCredentials() {
+  const result = await client.execute('SELECT COUNT(*) as count FROM admin_credentials');
+  if (Number(result.rows[0].count) > 0) return;
+
+  const generated = !process.env.ADMIN_PASSWORD;
+  const initialPassword = process.env.ADMIN_PASSWORD || crypto.randomBytes(16).toString('base64url');
+
+  await client.execute({
+    sql: 'INSERT INTO admin_credentials (id, password_hash, updated_at) VALUES (1, ?, ?)',
+    args: [hashPassword(initialPassword), new Date().toISOString()],
+  });
+
+  if (generated) {
+    console.log('\n=== First-run admin password (ADMIN_PASSWORD was not set) ===');
+    console.log(`  ${initialPassword}`);
+    console.log('Log in with this once, then set your own via "Forgot password?" on the login page');
+    console.log('(or right away, if ADMIN_EMAIL/SMTP are already configured).\n');
+  }
+}
+
+async function getAdminPasswordHash() {
+  const result = await client.execute('SELECT password_hash FROM admin_credentials WHERE id = 1');
+  return result.rows[0]?.password_hash || null;
+}
+
+async function setAdminPasswordHash(hash) {
+  await client.execute({
+    sql: `INSERT INTO admin_credentials (id, password_hash, updated_at) VALUES (1, ?, ?)
+          ON CONFLICT(id) DO UPDATE SET password_hash = excluded.password_hash, updated_at = excluded.updated_at`,
+    args: [hash, new Date().toISOString()],
+  });
+}
+
+function sha256(value) {
+  return crypto.createHash('sha256').update(value).digest('hex');
+}
+
+// Global, not per-IP — there's exactly one admin, so the cap applies to
+// reset requests overall regardless of where they come from.
+async function countTodaysResetRequests() {
+  const startOfDay = new Date();
+  startOfDay.setHours(0, 0, 0, 0);
+  const result = await client.execute({
+    sql: 'SELECT COUNT(*) as count FROM password_reset_requests WHERE created_at >= ?',
+    args: [startOfDay.toISOString()],
+  });
+  return Number(result.rows[0].count);
+}
+
+async function createResetRequest(rawToken, ttlMinutes = 60) {
+  const id = generateId();
+  const createdAt = new Date();
+  const expiresAt = new Date(createdAt.getTime() + ttlMinutes * 60 * 1000);
+  await client.execute({
+    sql: 'INSERT INTO password_reset_requests (id, token_hash, created_at, expires_at) VALUES (?, ?, ?, ?)',
+    args: [id, sha256(rawToken), createdAt.toISOString(), expiresAt.toISOString()],
+  });
+}
+
+// Unused-and-unexpired lookup happens by hashing the presented token and
+// matching it — an attacker who only has the hash (e.g. from a DB dump)
+// can't derive a token that would match here.
+async function getValidResetRequest(rawToken) {
+  const result = await client.execute({
+    sql: `SELECT * FROM password_reset_requests
+          WHERE token_hash = ? AND used_at IS NULL AND expires_at > ?`,
+    args: [sha256(rawToken), new Date().toISOString()],
+  });
+  return result.rows[0];
+}
+
+async function markResetRequestUsed(id) {
+  await client.execute({
+    sql: 'UPDATE password_reset_requests SET used_at = ? WHERE id = ?',
+    args: [new Date().toISOString(), id],
+  });
+}
+
+async function seedDefaultCategories() {
+  const result = await client.execute('SELECT COUNT(*) as count FROM categories');
+  if (Number(result.rows[0].count) > 0) return;
+
+  const defaults = [
+    ['Invoicing', 'income'],
+    ['Salary', 'income'],
+    ['Other client work', 'income'],
+    ['Gift', 'income'],
+    ['Rent', 'expense'],
+    ['Software & tools', 'expense'],
+    ['Transport', 'expense'],
+    ['Food', 'expense'],
+    ['Utilities', 'expense'],
+    ['Taxes', 'expense'],
+    ['Misc', 'expense'],
+  ];
+  for (const [name, type] of defaults) {
+    await createCategory({ name, type });
+  }
+}
+
+function generateId() {
+  return crypto.randomBytes(5).toString('hex');
+}
+
+// Count-based rather than a dedicated counter table: fine for a single-admin
+// tool with no deletes (only cancel, which keeps the row), so it stays
+// monotonic without needing transactional locking.
+async function nextInvoiceNumber() {
+  const result = await client.execute('SELECT COUNT(*) as count FROM invoices');
+  const count = Number(result.rows[0].count);
+  return `${INVOICE_PREFIX}-${String(count + 1).padStart(4, '0')}`;
+}
+
+async function createInvoice({ clientId, projectId, clientName, clientEmail, description, amount, currency }) {
+  const id = generateId();
+  const invoiceNumber = await nextInvoiceNumber();
+  const createdAt = new Date().toISOString();
+  await client.execute({
+    sql: `INSERT INTO invoices
+            (id, invoice_number, client_id, project_id, client_name, client_email, description, amount, currency, status, created_at)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?)`,
+    args: [id, invoiceNumber, clientId || null, projectId || null, clientName, clientEmail, description || '', amount, currency, createdAt],
+  });
+  return getInvoice(id);
+}
+
+async function getInvoice(id) {
+  const result = await client.execute({ sql: 'SELECT * FROM invoices WHERE id = ?', args: [id] });
+  return result.rows[0];
+}
+
+const INVOICE_STATUSES = ['pending', 'paid', 'canceled'];
+
+async function listInvoices({ status, q, limit } = {}) {
+  const conditions = [];
+  const args = [];
+
+  if (status && INVOICE_STATUSES.includes(status)) {
+    conditions.push('status = ?');
+    args.push(status);
+  }
+  if (q) {
+    conditions.push('(client_name LIKE ? OR client_email LIKE ? OR invoice_number LIKE ? OR description LIKE ?)');
+    const like = `%${q}%`;
+    args.push(like, like, like, like);
+  }
+
+  const where = conditions.length ? `WHERE ${conditions.join(' AND ')}` : '';
+  const limitClause = limit ? 'LIMIT ?' : '';
+  if (limit) args.push(limit);
+  const result = await client.execute({
+    sql: `SELECT * FROM invoices ${where} ORDER BY created_at DESC ${limitClause}`,
+    args,
+  });
+  return result.rows;
+}
+
+// Independent of any filter above, so the dashboard's totals always reflect
+// the whole business rather than whatever's currently filtered into view.
+async function getInvoiceStats() {
+  const result = await client.execute(`
+    SELECT
+      COALESCE(SUM(CASE WHEN status = 'paid' THEN amount ELSE 0 END), 0) AS total_paid,
+      COALESCE(SUM(CASE WHEN status = 'pending' THEN amount ELSE 0 END), 0) AS total_outstanding,
+      COUNT(*) AS total_count
+    FROM invoices
+  `);
+  return result.rows[0];
+}
+
+async function listInvoicesByClient(clientId) {
+  const result = await client.execute({
+    sql: 'SELECT * FROM invoices WHERE client_id = ? ORDER BY created_at DESC',
+    args: [clientId],
+  });
+  return result.rows;
+}
+
+async function setLastReference(id, reference) {
+  await client.execute({ sql: 'UPDATE invoices SET last_reference = ? WHERE id = ?', args: [reference, id] });
+}
+
+async function findByReference(reference) {
+  const result = await client.execute({ sql: 'SELECT * FROM invoices WHERE last_reference = ?', args: [reference] });
+  return result.rows[0];
+}
+
+// Shared by both payment paths below — logs the income transaction once an
+// invoice has actually flipped to paid, whichever way that happened.
+async function logInvoiceIncome(id, note) {
+  const invoice = await getInvoice(id);
+  const category = await createCategory({ name: 'Invoicing', type: 'income' });
+  let description = invoice.description
+    ? `${invoice.invoice_number} — ${invoice.client_name}: ${invoice.description}`
+    : `${invoice.invoice_number} — ${invoice.client_name}`;
+  if (note) description += ` (${note})`;
+
+  await createTransaction({
+    categoryId: category.id,
+    amount: invoice.amount,
+    currency: invoice.currency,
+    description,
+    occurredAt: invoice.paid_at.slice(0, 10),
+    invoiceId: invoice.id,
+  });
+}
+
+async function markPaid(id, reference) {
+  const result = await client.execute({
+    sql: `UPDATE invoices SET status = 'paid', paystack_reference = ?, paid_at = ?
+          WHERE id = ? AND status != 'paid'`,
+    args: [reference, new Date().toISOString(), id],
+  });
+  const justPaid = result.rowsAffected > 0;
+
+  // Both the browser callback and the webhook call markPaid for the same
+  // payment; the status guard above means only whichever one actually flips
+  // the row also logs the income, so this never double-counts.
+  if (justPaid) await logInvoiceIncome(id);
+
+  return justPaid;
+}
+
+// For payment that happened outside Paystack entirely — cash, bank
+// transfer, mobile money sent directly rather than through checkout. Same
+// status guard as markPaid, so if a Paystack payment somehow also lands on
+// this invoice later, it's a no-op rather than double-counted income.
+async function markPaidManually(id, note) {
+  const reference = `MANUAL-${Date.now()}`;
+  const result = await client.execute({
+    sql: `UPDATE invoices SET status = 'paid', paystack_reference = ?, paid_at = ?
+          WHERE id = ? AND status != 'paid'`,
+    args: [reference, new Date().toISOString(), id],
+  });
+  const justPaid = result.rowsAffected > 0;
+
+  if (justPaid) await logInvoiceIncome(id, note ? `paid manually — ${note}` : 'paid manually');
+
+  return justPaid;
+}
+
+async function cancelInvoice(id) {
+  await client.execute({
+    sql: `UPDATE invoices SET status = 'canceled' WHERE id = ? AND status = 'pending'`,
+    args: [id],
+  });
+}
+
+// Only while pending — once paid or canceled, the invoice is a record of
+// what actually happened (or was sent to the client), not a draft.
+async function updateInvoice(id, { description, amount }) {
+  await client.execute({
+    sql: `UPDATE invoices SET description = ?, amount = ? WHERE id = ? AND status = 'pending'`,
+    args: [(description || '').trim(), amount, id],
+  });
+}
+
+async function createClientRecord({ name, email, note }) {
+  const trimmedName = (name || '').trim();
+  const trimmedEmail = (email || '').trim();
+  if (!trimmedName || !trimmedEmail) throw new Error('Client name and email are required');
+
+  const id = generateId();
+  const createdAt = new Date().toISOString();
+  await client.execute({
+    sql: 'INSERT INTO clients (id, name, email, note, created_at) VALUES (?, ?, ?, ?, ?)',
+    args: [id, trimmedName, trimmedEmail, (note || '').trim(), createdAt],
+  });
+  return getClient(id);
+}
+
+async function getClient(id) {
+  const result = await client.execute({ sql: 'SELECT * FROM clients WHERE id = ?', args: [id] });
+  return result.rows[0];
+}
+
+// Cascades the name/email onto that client's invoices too, since they're
+// stored as a point-in-time snapshot — otherwise fixing a typo here would
+// leave every existing invoice still showing the typo.
+async function updateClient(id, { name, email, note }) {
+  const trimmedName = (name || '').trim();
+  const trimmedEmail = (email || '').trim();
+  if (!trimmedName || !trimmedEmail) throw new Error('Client name and email are required');
+
+  await client.execute({
+    sql: 'UPDATE clients SET name = ?, email = ?, note = ? WHERE id = ?',
+    args: [trimmedName, trimmedEmail, (note || '').trim(), id],
+  });
+  await client.execute({
+    sql: 'UPDATE invoices SET client_name = ?, client_email = ? WHERE client_id = ?',
+    args: [trimmedName, trimmedEmail, id],
+  });
+}
+
+// Includes per-client totals so the client list can show "how much have they
+// paid me" without a separate round trip per row.
+async function listClients() {
+  const result = await client.execute(`
+    SELECT c.*,
+      (SELECT COUNT(*) FROM projects p WHERE p.client_id = c.id) AS project_count,
+      (SELECT COALESCE(SUM(amount), 0) FROM invoices i WHERE i.client_id = c.id AND i.status = 'paid') AS total_paid,
+      (SELECT COALESCE(SUM(amount), 0) FROM invoices i WHERE i.client_id = c.id AND i.status = 'pending') AS total_outstanding
+    FROM clients c
+    ORDER BY c.created_at DESC
+  `);
+  return result.rows;
+}
+
+async function createProject({ clientId, name, status, link }) {
+  const trimmedName = (name || '').trim();
+  if (!trimmedName) throw new Error('Project name is required');
+
+  const id = generateId();
+  const createdAt = new Date().toISOString();
+  await client.execute({
+    sql: 'INSERT INTO projects (id, client_id, name, status, link, created_at) VALUES (?, ?, ?, ?, ?, ?)',
+    args: [id, clientId, trimmedName, status || 'active', (link || '').trim(), createdAt],
+  });
+  return getProject(id);
+}
+
+async function getProject(id) {
+  const result = await client.execute({ sql: 'SELECT * FROM projects WHERE id = ?', args: [id] });
+  return result.rows[0];
+}
+
+async function listProjectsByClient(clientId) {
+  const result = await client.execute({
+    sql: 'SELECT * FROM projects WHERE client_id = ? ORDER BY created_at DESC',
+    args: [clientId],
+  });
+  return result.rows;
+}
+
+// For the invoice-creation dropdown: every project, labeled with its client.
+async function listAllProjects() {
+  const result = await client.execute(`
+    SELECT p.*, c.name AS client_name
+    FROM projects p
+    JOIN clients c ON c.id = p.client_id
+    ORDER BY c.name, p.created_at DESC
+  `);
+  return result.rows;
+}
+
+async function updateProject(id, { name, status, link }) {
+  const trimmedName = (name || '').trim();
+  if (!trimmedName) throw new Error('Project name is required');
+
+  await client.execute({
+    sql: 'UPDATE projects SET name = ?, status = ?, link = ? WHERE id = ?',
+    args: [trimmedName, status, (link || '').trim(), id],
+  });
+}
+
+// name+type is idempotent (get-or-create): re-adding "Rent"/expense, even
+// as "rent" or " Rent ", resolves to the existing row instead of creating a
+// near-duplicate — checked case-insensitively before inserting, since the
+// UNIQUE constraint itself is case-sensitive and wouldn't catch that alone.
+async function createCategory({ name, type }) {
+  if (!['income', 'expense'].includes(type)) throw new Error('Invalid category type');
+  const trimmedName = (name || '').trim();
+  if (!trimmedName) throw new Error('Category name is required');
+
+  const existing = await getCategoryByName(trimmedName, type);
+  if (existing) return existing;
+
+  const id = generateId();
+  const createdAt = new Date().toISOString();
+  try {
+    await client.execute({
+      sql: 'INSERT INTO categories (id, name, type, created_at) VALUES (?, ?, ?, ?)',
+      args: [id, trimmedName, type, createdAt],
+    });
+  } catch (err) {
+    if (!/UNIQUE/i.test(err.message)) throw err;
+  }
+  return getCategoryByName(trimmedName, type);
+}
+
+async function getCategory(id) {
+  const result = await client.execute({ sql: 'SELECT * FROM categories WHERE id = ?', args: [id] });
+  return result.rows[0];
+}
+
+async function getCategoryByName(name, type) {
+  const result = await client.execute({
+    sql: 'SELECT * FROM categories WHERE LOWER(name) = LOWER(?) AND type = ?',
+    args: [name, type],
+  });
+  return result.rows[0];
+}
+
+// Renaming, not retyping: a category's type is load-bearing (it's what
+// makes a transaction income vs expense), so changing it after the fact
+// would silently misclassify every transaction already tagged with it.
+async function updateCategory(id, name) {
+  const trimmedName = (name || '').trim();
+  if (!trimmedName) throw new Error('Category name is required');
+
+  await client.execute({ sql: 'UPDATE categories SET name = ? WHERE id = ?', args: [trimmedName, id] });
+  await client.execute({
+    sql: 'UPDATE transactions SET category = ? WHERE category_id = ?',
+    args: [trimmedName, id],
+  });
+}
+
+// Includes how many transactions use each category, so the "manage
+// categories" list can tell you which ones are safe to delete.
+async function listCategories({ type } = {}) {
+  const conditions = [];
+  const args = [];
+  if (type && ['income', 'expense'].includes(type)) {
+    conditions.push('c.type = ?');
+    args.push(type);
+  }
+  const where = conditions.length ? `WHERE ${conditions.join(' AND ')}` : '';
+  const result = await client.execute({
+    sql: `
+      SELECT c.*, COUNT(t.id) AS usage_count
+      FROM categories c
+      LEFT JOIN transactions t ON t.category_id = c.id
+      ${where}
+      GROUP BY c.id
+      ORDER BY c.type, c.name
+    `,
+    args,
+  });
+  return result.rows;
+}
+
+// Guarded by NOT EXISTS rather than checked-then-deleted in application
+// code, so it can't race with a transaction being added between the check
+// and the delete.
+async function deleteCategory(id) {
+  await client.execute({
+    sql: 'DELETE FROM categories WHERE id = ? AND NOT EXISTS (SELECT 1 FROM transactions WHERE category_id = ?)',
+    args: [id, id],
+  });
+}
+
+async function getCategoryBreakdown() {
+  const result = await client.execute(`
+    SELECT c.id, c.name, c.type, COALESCE(SUM(t.amount), 0) AS total, COUNT(t.id) AS count
+    FROM categories c
+    LEFT JOIN transactions t ON t.category_id = c.id
+    GROUP BY c.id
+    HAVING COUNT(t.id) > 0
+    ORDER BY c.type, total DESC
+  `);
+  return result.rows;
+}
+
+// Name is globally unique — same get-or-create idea as categories, checked
+// case-insensitively before inserting, so "Q", "q", and " Q " all resolve
+// to the one record rather than fragmenting into near-duplicates.
+async function createParty({ name, note }) {
+  const trimmedName = (name || '').trim();
+  if (!trimmedName) throw new Error('Party name is required');
+
+  const existing = await getPartyByName(trimmedName);
+  if (existing) return existing;
+
+  const id = generateId();
+  const createdAt = new Date().toISOString();
+  try {
+    await client.execute({
+      sql: 'INSERT INTO parties (id, name, note, created_at) VALUES (?, ?, ?, ?)',
+      args: [id, trimmedName, (note || '').trim(), createdAt],
+    });
+  } catch (err) {
+    if (!/UNIQUE/i.test(err.message)) throw err;
+  }
+  return getPartyByName(trimmedName);
+}
+
+async function getParty(id) {
+  const result = await client.execute({ sql: 'SELECT * FROM parties WHERE id = ?', args: [id] });
+  return result.rows[0];
+}
+
+async function getPartyByName(name) {
+  const result = await client.execute({ sql: 'SELECT * FROM parties WHERE LOWER(name) = LOWER(?)', args: [name] });
+  return result.rows[0];
+}
+
+async function updateParty(id, { name, note }) {
+  const trimmedName = (name || '').trim();
+  if (!trimmedName) throw new Error('Party name is required');
+
+  await client.execute({
+    sql: 'UPDATE parties SET name = ?, note = ? WHERE id = ?',
+    args: [trimmedName, (note || '').trim(), id],
+  });
+  await client.execute({ sql: 'UPDATE transactions SET party = ? WHERE party_id = ?', args: [trimmedName, id] });
+}
+
+async function listParties() {
+  const result = await client.execute(`
+    SELECT p.*, COUNT(t.id) AS usage_count
+    FROM parties p
+    LEFT JOIN transactions t ON t.party_id = p.id
+    GROUP BY p.id
+    ORDER BY p.name
+  `);
+  return result.rows;
+}
+
+async function deleteParty(id) {
+  await client.execute({
+    sql: 'DELETE FROM parties WHERE id = ? AND NOT EXISTS (SELECT 1 FROM transactions WHERE party_id = ?)',
+    args: [id, id],
+  });
+}
+
+// Per party, how much has moved each way — "how much has Q sent me in
+// total" regardless of which of her numbers it came from each time.
+async function getPartyBreakdown() {
+  const result = await client.execute(`
+    SELECT p.id, p.name,
+      COALESCE(SUM(CASE WHEN t.type = 'income' THEN t.amount ELSE 0 END), 0) AS total_income,
+      COALESCE(SUM(CASE WHEN t.type = 'expense' THEN t.amount ELSE 0 END), 0) AS total_expense,
+      COUNT(t.id) AS count
+    FROM parties p
+    LEFT JOIN transactions t ON t.party_id = p.id
+    GROUP BY p.id
+    HAVING COUNT(t.id) > 0
+    ORDER BY (total_income + total_expense) DESC
+  `);
+  return result.rows;
+}
+
+async function createTransaction({ categoryId, partyId, amount, currency, description, occurredAt, invoiceId }) {
+  const category = await getCategory(categoryId);
+  if (!category) throw new Error('Unknown category');
+  const party = partyId ? await getParty(partyId) : null;
+
+  const id = generateId();
+  const createdAt = new Date().toISOString();
+  await client.execute({
+    sql: `INSERT INTO transactions
+            (id, type, category, category_id, party, party_id, amount, currency, description, occurred_at, invoice_id, created_at)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    args: [
+      id,
+      category.type,
+      category.name,
+      category.id,
+      party ? party.name : null,
+      party ? party.id : null,
+      amount,
+      currency,
+      description || '',
+      occurredAt,
+      invoiceId || null,
+      createdAt,
+    ],
+  });
+  return getTransaction(id);
+}
+
+async function getTransaction(id) {
+  const result = await client.execute({ sql: 'SELECT * FROM transactions WHERE id = ?', args: [id] });
+  return result.rows[0];
+}
+
+// Same invoice_id IS NULL guard as deleteTransaction: an invoice-derived
+// entry is a record of a real payment, not a manual entry to correct.
+async function updateTransaction(id, { categoryId, partyId, amount, description, occurredAt }) {
+  const category = await getCategory(categoryId);
+  if (!category) throw new Error('Unknown category');
+  const party = partyId ? await getParty(partyId) : null;
+
+  await client.execute({
+    sql: `UPDATE transactions
+          SET type = ?, category = ?, category_id = ?, party = ?, party_id = ?, amount = ?, description = ?, occurred_at = ?
+          WHERE id = ? AND invoice_id IS NULL`,
+    args: [
+      category.type,
+      category.name,
+      category.id,
+      party ? party.name : null,
+      party ? party.id : null,
+      amount,
+      description || '',
+      occurredAt,
+      id,
+    ],
+  });
+}
+
+async function listTransactions({ type, q, categoryId, partyId, limit } = {}) {
+  const conditions = [];
+  const args = [];
+
+  if (type && ['income', 'expense'].includes(type)) {
+    conditions.push('type = ?');
+    args.push(type);
+  }
+  if (categoryId) {
+    conditions.push('category_id = ?');
+    args.push(categoryId);
+  }
+  if (partyId) {
+    conditions.push('party_id = ?');
+    args.push(partyId);
+  }
+  if (q) {
+    conditions.push('(category LIKE ? OR party LIKE ? OR description LIKE ?)');
+    const like = `%${q}%`;
+    args.push(like, like, like);
+  }
+
+  const where = conditions.length ? `WHERE ${conditions.join(' AND ')}` : '';
+  const limitClause = limit ? 'LIMIT ?' : '';
+  if (limit) args.push(limit);
+  const result = await client.execute({
+    sql: `SELECT * FROM transactions ${where} ORDER BY occurred_at DESC, created_at DESC ${limitClause}`,
+    args,
+  });
+  return result.rows;
+}
+
+async function getTransactionStats() {
+  const result = await client.execute(`
+    SELECT
+      COALESCE(SUM(CASE WHEN type = 'income' THEN amount ELSE 0 END), 0) AS total_income,
+      COALESCE(SUM(CASE WHEN type = 'expense' THEN amount ELSE 0 END), 0) AS total_expense
+    FROM transactions
+  `);
+  const row = result.rows[0];
+  return {
+    total_income: row.total_income,
+    total_expense: row.total_expense,
+    net: row.total_income - row.total_expense,
+  };
+}
+
+// Real daily net (income minus expense) for the last N days, zero-filled for
+// days with no activity — used for a sparkline. Never interpolated or
+// invented: a flat run of zeros just means nothing happened those days.
+async function getDailyNetTrend(days = 14) {
+  const since = new Date();
+  since.setDate(since.getDate() - (days - 1));
+  const sinceStr = since.toISOString().slice(0, 10);
+
+  const result = await client.execute({
+    sql: `
+      SELECT occurred_at AS day,
+        SUM(CASE WHEN type = 'income' THEN amount ELSE -amount END) AS net
+      FROM transactions
+      WHERE occurred_at >= ?
+      GROUP BY occurred_at
+    `,
+    args: [sinceStr],
+  });
+  const byDay = new Map(result.rows.map((r) => [r.day, Number(r.net)]));
+
+  const points = [];
+  for (let i = 0; i < days; i += 1) {
+    const d = new Date(since);
+    d.setDate(d.getDate() + i);
+    const key = d.toISOString().slice(0, 10);
+    points.push({ date: key, net: byDay.get(key) || 0 });
+  }
+  return points;
+}
+
+// Deliberately can't delete an invoice-derived entry (invoice_id set) — it
+// isn't a manual mistake to undo, it's a record of a real payment, and the
+// invoice it came from stays "paid" regardless.
+async function deleteTransaction(id) {
+  await client.execute({ sql: 'DELETE FROM transactions WHERE id = ? AND invoice_id IS NULL', args: [id] });
+}
+
+module.exports = {
+  init,
+  createInvoice,
+  getInvoice,
+  listInvoices,
+  listInvoicesByClient,
+  getInvoiceStats,
+  setLastReference,
+  findByReference,
+  markPaid,
+  markPaidManually,
+  cancelInvoice,
+  updateInvoice,
+  createClientRecord,
+  getClient,
+  listClients,
+  updateClient,
+  createProject,
+  getProject,
+  listProjectsByClient,
+  listAllProjects,
+  updateProject,
+  createTransaction,
+  listTransactions,
+  getTransactionStats,
+  getDailyNetTrend,
+  deleteTransaction,
+  updateTransaction,
+  createCategory,
+  listCategories,
+  deleteCategory,
+  updateCategory,
+  getCategoryBreakdown,
+  createParty,
+  listParties,
+  deleteParty,
+  updateParty,
+  getPartyBreakdown,
+  getAdminPasswordHash,
+  setAdminPasswordHash,
+  countTodaysResetRequests,
+  createResetRequest,
+  getValidResetRequest,
+  markResetRequestUsed,
+};
