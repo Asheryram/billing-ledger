@@ -109,6 +109,7 @@ Node process; either of these free tiers works fine:
 
 - **[Railway](https://railway.app)** — push this folder to a GitHub repo, create a new project from it, set the environment variables from your `.env` (including the two `TURSO_*` ones). No volume needed anymore.
 - **[Render](https://render.com)** — same idea: connect the repo, set the environment variables. The free tier's lack of a persistent disk no longer matters, since nothing is written to local disk that needs to survive a restart.
+- **[Vercel](https://vercel.com)** — also supported, but as a serverless function rather than an always-on process (`api/index.js` + `vercel.json` handle this — every route, including `/admin`, `/pay/:id`, and the webhook, is rewritten to that one function). Import the repo, set the same environment variables, and additionally set `NODE_ENV=production` — that's what tells the app to mark its session cookie `Secure` (Vercel always serves over HTTPS, so this is safe to set unconditionally). Login sessions and rate limiting are both designed for this: sessions live entirely in a signed cookie (no server-side session store, which wouldn't survive requests landing on different serverless instances), and login attempt limits are tracked in the database rather than in memory for the same reason.
 
 ### Set up the webhook (do this after deploying, on either host)
 

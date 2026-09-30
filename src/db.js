@@ -120,6 +120,19 @@ async function init() {
     )
   `);
 
+  // Backs the login rate limit. Stored in the database rather than
+  // in-process memory (e.g. express-rate-limit's default store) because on
+  // a serverless host like Vercel, each request can land on a completely
+  // different instance with no shared memory — an in-memory counter would
+  // silently stop limiting anything.
+  await client.execute(`
+    CREATE TABLE IF NOT EXISTS login_attempts (
+      id TEXT PRIMARY KEY,
+      ip TEXT NOT NULL,
+      created_at TEXT NOT NULL
+    )
+  `);
+
   // Best-effort migration for a database created before clients/projects, or
   // categories/parties, existed — CREATE TABLE IF NOT EXISTS above won't add
   // columns to a table that already exists without them.
@@ -221,6 +234,26 @@ async function markResetRequestUsed(id) {
   await client.execute({
     sql: 'UPDATE password_reset_requests SET used_at = ? WHERE id = ?',
     args: [new Date().toISOString(), id],
+  });
+}
+
+// Counts every attempt (success or failure) from this IP in the window,
+// matching the original express-rate-limit config's semantics. Also sweeps
+// out anything older than the window so the table doesn't grow forever.
+async function countRecentLoginAttempts(ip, windowMinutes = 15) {
+  const since = new Date(Date.now() - windowMinutes * 60 * 1000).toISOString();
+  await client.execute({ sql: 'DELETE FROM login_attempts WHERE created_at < ?', args: [since] });
+  const result = await client.execute({
+    sql: 'SELECT COUNT(*) as count FROM login_attempts WHERE ip = ? AND created_at >= ?',
+    args: [ip, since],
+  });
+  return Number(result.rows[0].count);
+}
+
+async function recordLoginAttempt(ip) {
+  await client.execute({
+    sql: 'INSERT INTO login_attempts (id, ip, created_at) VALUES (?, ?, ?)',
+    args: [generateId(), ip, new Date().toISOString()],
   });
 }
 
@@ -865,4 +898,6 @@ module.exports = {
   createResetRequest,
   getValidResetRequest,
   markResetRequestUsed,
+  countRecentLoginAttempts,
+  recordLoginAttempt,
 };

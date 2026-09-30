@@ -2,7 +2,7 @@ require('dotenv').config();
 
 const path = require('path');
 const express = require('express');
-const session = require('express-session');
+const cookieSession = require('cookie-session');
 
 const db = require('./db');
 const webhookRouter = require('./routes/webhook');
@@ -16,16 +16,21 @@ const missing = REQUIRED_ENV.filter((key) => !process.env[key]);
 if (missing.length) {
   console.error(`Missing required environment variable(s): ${missing.join(', ')}`);
   console.error('Copy .env.example to .env and fill these in before starting the server.');
-  process.exit(1);
+  // Only exit the process when actually run directly (local dev, or a
+  // traditional always-on host). On a serverless host, this file is
+  // `require()`d instead of run — exiting the process there would crash the
+  // whole function; letting requests fail individually is the right way to
+  // surface a config error on that kind of platform.
+  if (require.main === module) process.exit(1);
 }
 
 const app = express();
 
-// Trust exactly one reverse proxy hop (Railway, Render, Heroku, etc. all sit
+// Trust exactly one reverse proxy hop (Railway, Render, Vercel, etc. all sit
 // in front of the app this way), so req.protocol/req.ip reflect the real
 // client instead of the proxy. Using `true` here would trust the whole
 // X-Forwarded-* chain, letting a client fake its own IP and dodge the login
-// rate limiter below.
+// rate limiter.
 app.set('trust proxy', 1);
 
 app.set('view engine', 'ejs');
@@ -45,17 +50,39 @@ app.use('/webhook', webhookRouter);
 app.use(express.urlencoded({ extended: true }));
 app.use(express.json());
 
+// cookie-session stores the whole (tiny: just `{ isAdmin: true }`) session
+// in a signed cookie, with no server-side store at all — unlike
+// express-session's default MemoryStore, which doesn't survive a serverless
+// host routing consecutive requests to different, unrelated instances.
 app.use(
-  session({
-    secret: process.env.SESSION_SECRET,
-    resave: false,
-    saveUninitialized: false,
-    // 'auto' marks the cookie Secure when the request is actually HTTPS
-    // (via req.secure, which respects the trust proxy setting above) and
-    // leaves it off over plain http so local dev keeps working.
-    cookie: { maxAge: 1000 * 60 * 60 * 8, secure: 'auto' },
+  cookieSession({
+    name: 'session',
+    keys: [process.env.SESSION_SECRET],
+    maxAge: 1000 * 60 * 60 * 8,
+    httpOnly: true,
+    // Always HTTPS in any real deployment (Vercel, Railway, Render all
+    // terminate TLS in front of the app); only plain local dev is HTTP.
+    secure: process.env.NODE_ENV === 'production',
   })
 );
+
+// Runs once per cold start (or once, period, for a long-lived process) —
+// awaited per-request below rather than gating app.listen(), since a
+// serverless host invokes this exported app directly with no listen() call
+// to gate in the first place.
+const dbReady = db.init().catch((err) => {
+  console.error('Failed to initialize the database:', err.message);
+  throw err;
+});
+
+app.use(async (req, res, next) => {
+  try {
+    await dbReady;
+    next();
+  } catch (err) {
+    res.status(500).send('Service temporarily unavailable.');
+  }
+});
 
 app.get('/', (req, res) => res.redirect('/admin'));
 app.use('/admin/clients', clientsRouter);
@@ -67,13 +94,15 @@ app.use((req, res) => {
   res.status(404).send('Not found');
 });
 
-const PORT = process.env.PORT || 3000;
+// Only start a listening server when this file is run directly — `node
+// src/server.js` / `npm start` (local dev, Railway, Render). On Vercel,
+// api/index.js requires this module and calls the exported app directly
+// per-request instead.
+if (require.main === module) {
+  const PORT = process.env.PORT || 3000;
+  dbReady
+    .then(() => app.listen(PORT, () => console.log(`Server running on http://localhost:${PORT}`)))
+    .catch(() => process.exit(1));
+}
 
-db.init()
-  .then(() => {
-    app.listen(PORT, () => console.log(`Server running on http://localhost:${PORT}`));
-  })
-  .catch((err) => {
-    console.error('Failed to initialize the database:', err.message);
-    process.exit(1);
-  });
+module.exports = app;

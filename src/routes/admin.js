@@ -1,5 +1,4 @@
 const express = require('express');
-const rateLimit = require('express-rate-limit');
 const crypto = require('crypto');
 const router = express.Router();
 const db = require('../db');
@@ -16,37 +15,31 @@ function viewVars(extra = {}) {
   };
 }
 
-// The admin panel is protected by a single shared password, so it's an
-// obvious brute-force target once the URL is known. Caps attempts per IP
-// instead of per session, since a wrong password never establishes one.
-const loginLimiter = rateLimit({
-  windowMs: 15 * 60 * 1000,
-  limit: 10,
-  standardHeaders: true,
-  legacyHeaders: false,
-  handler: (req, res) => {
-    sendAdminEmail({
-      subject: 'Repeated failed admin login attempts',
-      text: `More than 10 failed login attempts from IP ${req.ip} in the last 15 minutes.`,
-    });
-    res.status(429).render('login', viewVars({ error: 'Too many attempts. Please try again in a few minutes.', notice: null }));
-  },
-});
-
-// A light per-IP cap on hitting the endpoint at all — the real limit (2 per
-// day, from anywhere) is enforced separately via countTodaysResetRequests.
-const resetLimiter = rateLimit({
-  windowMs: 15 * 60 * 1000,
-  limit: 5,
-  standardHeaders: true,
-  legacyHeaders: false,
-});
+const LOGIN_ATTEMPT_LIMIT = 10;
+const LOGIN_ATTEMPT_WINDOW_MINUTES = 15;
 
 router.get('/login', (req, res) => {
   res.render('login', viewVars({ error: null, notice: null }));
 });
 
-router.post('/login', loginLimiter, async (req, res) => {
+// The admin panel is protected by a single shared password, so it's an
+// obvious brute-force target once the URL is known. Caps attempts per IP,
+// counted in the database rather than in-process memory — a host that
+// routes each request to a different serverless instance (Vercel) shares no
+// memory between them, so an in-memory counter would never actually trip.
+router.post('/login', async (req, res) => {
+  const attempts = await db.countRecentLoginAttempts(req.ip, LOGIN_ATTEMPT_WINDOW_MINUTES);
+  if (attempts >= LOGIN_ATTEMPT_LIMIT) {
+    sendAdminEmail({
+      subject: 'Repeated failed admin login attempts',
+      text: `More than ${LOGIN_ATTEMPT_LIMIT} login attempts from IP ${req.ip} in the last ${LOGIN_ATTEMPT_WINDOW_MINUTES} minutes.`,
+    });
+    return res
+      .status(429)
+      .render('login', viewVars({ error: 'Too many attempts. Please try again in a few minutes.', notice: null }));
+  }
+  await db.recordLoginAttempt(req.ip);
+
   const { password } = req.body;
   const hash = await db.getAdminPasswordHash();
 
@@ -62,14 +55,15 @@ router.post('/login', loginLimiter, async (req, res) => {
 });
 
 router.post('/logout', (req, res) => {
-  req.session.destroy(() => res.redirect('/admin/login'));
+  req.session = null;
+  res.redirect('/admin/login');
 });
 
 router.get('/forgot-password', (req, res) => {
   res.render('forgot-password', viewVars({ error: null, sent: false }));
 });
 
-router.post('/forgot-password', resetLimiter, async (req, res) => {
+router.post('/forgot-password', async (req, res) => {
   const count = await db.countTodaysResetRequests();
   if (count >= 2) {
     return res.render(
@@ -118,7 +112,7 @@ router.post('/reset-password', async (req, res) => {
 
   await db.setAdminPasswordHash(hashPassword(password));
   await db.markResetRequestUsed(request.id);
-  req.session.destroy(() => {});
+  req.session = null;
 
   sendAdminEmail({
     subject: 'Your admin password was changed',
