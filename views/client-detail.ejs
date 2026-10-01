@@ -16,9 +16,10 @@
 
         <p><a href="/admin/clients">&larr; All clients</a></p>
 
-        <details class="edit-project">
+        <details class="edit-project" <%= error ? 'open' : '' %>>
           <summary>Edit client</summary>
           <div class="edit-form">
+            <% if (error) { %><p class="error"><%= error %></p><% } %>
             <form method="POST" action="/admin/clients/<%= clientRecord.id %>/edit">
               <label>Name
                 <input type="text" name="name" value="<%= clientRecord.name %>" required>

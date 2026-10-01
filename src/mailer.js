@@ -12,11 +12,10 @@ function getTransport() {
 }
 
 // Never throws — a notification failing to send should never break the
-// request that triggered it (a login, a payment, a reset request).
-async function sendAdminEmail({ subject, text }) {
-  const to = process.env.ADMIN_EMAIL;
+// request that triggered it (a login, a payment, a client sign-in).
+async function sendEmail({ to, subject, text }) {
   if (!to) {
-    console.log(`[email skipped: ADMIN_EMAIL not set] ${subject}`);
+    console.log(`[email skipped: no recipient] ${subject}`);
     return;
   }
 
@@ -38,4 +37,8 @@ async function sendAdminEmail({ subject, text }) {
   }
 }
 
-module.exports = { sendAdminEmail };
+function sendAdminEmail({ subject, text }) {
+  return sendEmail({ to: process.env.ADMIN_EMAIL, subject, text });
+}
+
+module.exports = { sendEmail, sendAdminEmail };

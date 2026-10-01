@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Sign in — <%= businessName %></title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+  <div class="container narrow">
+    <div class="card">
+      <p class="brand-mark"><%= businessName %></p>
+      <h1>Client sign-in</h1>
+
+      <% if (sent) { %>
+        <p class="notice">If that email matches an account, a sign-in link is on its way — it's valid for 1 hour.</p>
+      <% } else { %>
+        <p class="subtitle">Enter the email you worked with us on, and we'll send you a link to sign in.</p>
+        <% if (error) { %><p class="error"><%= error %></p><% } %>
+        <form method="POST" action="/portal/login">
+          <label>Email
+            <input type="email" name="email" required autofocus>
+          </label>
+          <button type="submit" style="width:100%">Send sign-in link</button>
+        </form>
+      <% } %>
+      <p style="text-align:center;margin-top:16px;margin-bottom:0"><a href="/propose" style="font-size:0.85rem">Not a client yet? Propose a project</a></p>
+    </div>
+  </div>
+</body>
+</html>

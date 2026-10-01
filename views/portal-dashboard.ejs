@@ -1,0 +1,86 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title><%= clientRecord.name %> — <%= businessName %></title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+  <div class="container">
+    <div class="top-nav" style="justify-content:space-between;align-items:center">
+      <p class="brand-mark" style="margin:0"><%= businessName %></p>
+      <form method="POST" action="/portal/logout">
+        <button type="submit" class="btn-secondary btn-sm">Log out</button>
+      </form>
+    </div>
+
+    <h1>Welcome, <%= clientRecord.name %></h1>
+
+    <div class="card">
+      <h2>Your projects</h2>
+      <% if (projects.length === 0) { %>
+        <p class="empty-state">No projects yet.</p>
+      <% } else { %>
+        <% projects.forEach(p => { %>
+          <div class="project-row">
+            <div class="project-row-head">
+              <div class="project-row-title"><%= p.name %></div>
+              <div class="project-row-meta">
+                <span class="status-pill status-<%= p.status %>"><%= p.status.replace('_', ' ') %></span>
+                <% if (p.link) { %><a href="<%= p.link %>" target="_blank" rel="noopener" class="muted" style="font-size:0.85rem">Open link &#8599;</a><% } %>
+              </div>
+            </div>
+          </div>
+        <% }) %>
+      <% } %>
+    </div>
+
+    <div class="card">
+      <h2>Your invoices</h2>
+      <% if (invoices.length === 0) { %>
+        <p class="empty-state">No invoices yet.</p>
+      <% } else { %>
+        <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Reference</th>
+              <th>Description</th>
+              <th>Amount</th>
+              <th>Status</th>
+              <th></th>
+            </tr>
+          </thead>
+          <tbody>
+            <% invoices.forEach(inv => { %>
+              <tr>
+                <td><%= inv.invoice_number %></td>
+                <td><%= inv.description || '—' %></td>
+                <td><%= money(inv.amount) %> <%= inv.currency %></td>
+                <td>
+                  <% if (inv.status === 'paid') { %>
+                    <span class="badge badge-paid">Paid</span>
+                  <% } else if (inv.status === 'canceled') { %>
+                    <span class="badge badge-canceled">Canceled</span>
+                  <% } else { %>
+                    <span class="badge badge-pending">Pending</span>
+                  <% } %>
+                </td>
+                <td>
+                  <% if (inv.status === 'pending') { %>
+                    <a href="/pay/<%= inv.id %>" class="btn-sm">Pay now</a>
+                  <% } else { %>
+                    <span class="muted">—</span>
+                  <% } %>
+                </td>
+              </tr>
+            <% }) %>
+          </tbody>
+        </table>
+        </div>
+      <% } %>
+    </div>
+  </div>
+</body>
+</html>

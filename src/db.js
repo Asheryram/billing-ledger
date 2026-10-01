@@ -133,6 +133,58 @@ async function init() {
     )
   `);
 
+  // A prospect's inbound request, before they're a client at all — reviewed
+  // and accepted (creates the client_id/project_id below) or declined from
+  // the admin side.
+  await client.execute(`
+    CREATE TABLE IF NOT EXISTS proposals (
+      id TEXT PRIMARY KEY,
+      name TEXT NOT NULL,
+      email TEXT NOT NULL,
+      description TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'pending',
+      client_id TEXT REFERENCES clients(id),
+      project_id TEXT REFERENCES projects(id),
+      decision_note TEXT,
+      created_at TEXT NOT NULL,
+      decided_at TEXT
+    )
+  `);
+
+  // Caps how many proposals one IP can submit per day — the form is public
+  // and reachable by anyone with the link.
+  await client.execute(`
+    CREATE TABLE IF NOT EXISTS proposal_attempts (
+      id TEXT PRIMARY KEY,
+      ip TEXT NOT NULL,
+      created_at TEXT NOT NULL
+    )
+  `);
+
+  // Magic-link sign-in for clients — same shape as password_reset_requests
+  // (hashed, single-use, expiring token) since it's the same underlying
+  // pattern, just for a client_id instead of the one admin.
+  await client.execute(`
+    CREATE TABLE IF NOT EXISTS client_login_tokens (
+      id TEXT PRIMARY KEY,
+      client_id TEXT NOT NULL REFERENCES clients(id),
+      token_hash TEXT NOT NULL UNIQUE,
+      created_at TEXT NOT NULL,
+      expires_at TEXT NOT NULL,
+      used_at TEXT
+    )
+  `);
+
+  // Caps how many sign-in links can be requested per email per day, so one
+  // client's inbox can't be email-bombed via the public login form.
+  await client.execute(`
+    CREATE TABLE IF NOT EXISTS client_login_requests (
+      id TEXT PRIMARY KEY,
+      email TEXT NOT NULL,
+      created_at TEXT NOT NULL
+    )
+  `);
+
   // Best-effort migration for a database created before clients/projects, or
   // categories/parties, existed — CREATE TABLE IF NOT EXISTS above won't add
   // columns to a table that already exists without them.
@@ -148,6 +200,21 @@ async function init() {
     } catch (err) {
       // Column already exists — fine.
     }
+  }
+
+  // An index rather than a column constraint, since SQLite can't ALTER a
+  // column to add UNIQUE after the fact — this achieves the same
+  // enforcement. If any pre-existing rows already have duplicate emails,
+  // this fails silently (logged) rather than blocking startup; magic-link
+  // sign-in just won't work correctly for that email until it's fixed.
+  try {
+    await client.execute('CREATE UNIQUE INDEX IF NOT EXISTS idx_clients_email_unique ON clients(email)');
+  } catch (err) {
+    console.error(
+      'Could not enforce unique client emails — you likely have two client records sharing an email.',
+      'Client magic-link sign-in will be ambiguous for that email until it is fixed.',
+      err.message
+    );
   }
 
   await seedDefaultCategories();
@@ -443,11 +510,24 @@ async function createClientRecord({ name, email, note }) {
 
   const id = generateId();
   const createdAt = new Date().toISOString();
-  await client.execute({
-    sql: 'INSERT INTO clients (id, name, email, note, created_at) VALUES (?, ?, ?, ?, ?)',
-    args: [id, trimmedName, trimmedEmail, (note || '').trim(), createdAt],
-  });
+  try {
+    await client.execute({
+      sql: 'INSERT INTO clients (id, name, email, note, created_at) VALUES (?, ?, ?, ?, ?)',
+      args: [id, trimmedName, trimmedEmail, (note || '').trim(), createdAt],
+    });
+  } catch (err) {
+    if (/UNIQUE/i.test(err.message)) throw new Error('A client with that email already exists');
+    throw err;
+  }
   return getClient(id);
+}
+
+// Used for magic-link sign-in and for reusing an existing client when a
+// proposal is accepted — email is the unique identifier for a client, not
+// their name.
+async function getClientByEmail(email) {
+  const result = await client.execute({ sql: 'SELECT * FROM clients WHERE email = ?', args: [email] });
+  return result.rows[0];
 }
 
 async function getClient(id) {
@@ -463,10 +543,15 @@ async function updateClient(id, { name, email, note }) {
   const trimmedEmail = (email || '').trim();
   if (!trimmedName || !trimmedEmail) throw new Error('Client name and email are required');
 
-  await client.execute({
-    sql: 'UPDATE clients SET name = ?, email = ?, note = ? WHERE id = ?',
-    args: [trimmedName, trimmedEmail, (note || '').trim(), id],
-  });
+  try {
+    await client.execute({
+      sql: 'UPDATE clients SET name = ?, email = ?, note = ? WHERE id = ?',
+      args: [trimmedName, trimmedEmail, (note || '').trim(), id],
+    });
+  } catch (err) {
+    if (/UNIQUE/i.test(err.message)) throw new Error('A client with that email already exists');
+    throw err;
+  }
   await client.execute({
     sql: 'UPDATE invoices SET client_name = ?, client_email = ? WHERE client_id = ?',
     args: [trimmedName, trimmedEmail, id],
@@ -854,6 +939,140 @@ async function deleteTransaction(id) {
   await client.execute({ sql: 'DELETE FROM transactions WHERE id = ? AND invoice_id IS NULL', args: [id] });
 }
 
+// --- Proposals (public "work with me" intake) ---
+
+async function createProposal({ name, email, description }) {
+  const trimmedName = (name || '').trim();
+  const trimmedEmail = (email || '').trim();
+  const trimmedDescription = (description || '').trim();
+  if (!trimmedName || !trimmedEmail || !trimmedDescription) {
+    throw new Error('Name, email, and description are required');
+  }
+
+  const id = generateId();
+  const createdAt = new Date().toISOString();
+  await client.execute({
+    sql: `INSERT INTO proposals (id, name, email, description, status, created_at)
+          VALUES (?, ?, ?, ?, 'pending', ?)`,
+    args: [id, trimmedName, trimmedEmail, trimmedDescription, createdAt],
+  });
+  return getProposal(id);
+}
+
+async function getProposal(id) {
+  const result = await client.execute({ sql: 'SELECT * FROM proposals WHERE id = ?', args: [id] });
+  return result.rows[0];
+}
+
+async function listProposals({ status } = {}) {
+  const conditions = [];
+  const args = [];
+  if (status && ['pending', 'accepted', 'declined'].includes(status)) {
+    conditions.push('status = ?');
+    args.push(status);
+  }
+  const where = conditions.length ? `WHERE ${conditions.join(' AND ')}` : '';
+  const result = await client.execute({
+    sql: `SELECT * FROM proposals ${where} ORDER BY created_at DESC`,
+    args,
+  });
+  return result.rows;
+}
+
+// Reuses an existing client by email if one already exists, rather than
+// creating a second client record for someone already known.
+async function acceptProposal(id, { projectName, projectLink }) {
+  const proposal = await getProposal(id);
+  if (!proposal || proposal.status !== 'pending') return null;
+
+  const trimmedProjectName = (projectName || '').trim();
+  if (!trimmedProjectName) throw new Error('Project name is required');
+
+  let clientRecord = await getClientByEmail(proposal.email);
+  if (!clientRecord) {
+    clientRecord = await createClientRecord({ name: proposal.name, email: proposal.email, note: '' });
+  }
+
+  const project = await createProject({ clientId: clientRecord.id, name: trimmedProjectName, link: projectLink });
+
+  await client.execute({
+    sql: `UPDATE proposals SET status = 'accepted', client_id = ?, project_id = ?, decided_at = ? WHERE id = ?`,
+    args: [clientRecord.id, project.id, new Date().toISOString(), id],
+  });
+
+  return { client: clientRecord, project };
+}
+
+async function declineProposal(id, note) {
+  await client.execute({
+    sql: `UPDATE proposals SET status = 'declined', decision_note = ?, decided_at = ?
+          WHERE id = ? AND status = 'pending'`,
+    args: [(note || '').trim(), new Date().toISOString(), id],
+  });
+}
+
+async function countTodaysProposalAttempts(ip) {
+  const startOfDay = new Date();
+  startOfDay.setHours(0, 0, 0, 0);
+  const result = await client.execute({
+    sql: 'SELECT COUNT(*) as count FROM proposal_attempts WHERE ip = ? AND created_at >= ?',
+    args: [ip, startOfDay.toISOString()],
+  });
+  return Number(result.rows[0].count);
+}
+
+async function recordProposalAttempt(ip) {
+  await client.execute({
+    sql: 'INSERT INTO proposal_attempts (id, ip, created_at) VALUES (?, ?, ?)',
+    args: [generateId(), ip, new Date().toISOString()],
+  });
+}
+
+// --- Client magic-link sign-in ---
+
+async function createClientLoginToken(clientId, rawToken, ttlMinutes = 60) {
+  const id = generateId();
+  const createdAt = new Date();
+  const expiresAt = new Date(createdAt.getTime() + ttlMinutes * 60 * 1000);
+  await client.execute({
+    sql: 'INSERT INTO client_login_tokens (id, client_id, token_hash, created_at, expires_at) VALUES (?, ?, ?, ?, ?)',
+    args: [id, clientId, sha256(rawToken), createdAt.toISOString(), expiresAt.toISOString()],
+  });
+}
+
+async function getValidClientLoginToken(rawToken) {
+  const result = await client.execute({
+    sql: `SELECT * FROM client_login_tokens
+          WHERE token_hash = ? AND used_at IS NULL AND expires_at > ?`,
+    args: [sha256(rawToken), new Date().toISOString()],
+  });
+  return result.rows[0];
+}
+
+async function markClientLoginTokenUsed(id) {
+  await client.execute({
+    sql: 'UPDATE client_login_tokens SET used_at = ? WHERE id = ?',
+    args: [new Date().toISOString(), id],
+  });
+}
+
+async function countTodaysClientLoginRequests(email) {
+  const startOfDay = new Date();
+  startOfDay.setHours(0, 0, 0, 0);
+  const result = await client.execute({
+    sql: 'SELECT COUNT(*) as count FROM client_login_requests WHERE email = ? AND created_at >= ?',
+    args: [email, startOfDay.toISOString()],
+  });
+  return Number(result.rows[0].count);
+}
+
+async function recordClientLoginRequest(email) {
+  await client.execute({
+    sql: 'INSERT INTO client_login_requests (id, email, created_at) VALUES (?, ?, ?)',
+    args: [generateId(), email, new Date().toISOString()],
+  });
+}
+
 module.exports = {
   init,
   createInvoice,
@@ -900,4 +1119,17 @@ module.exports = {
   markResetRequestUsed,
   countRecentLoginAttempts,
   recordLoginAttempt,
+  createProposal,
+  getProposal,
+  listProposals,
+  acceptProposal,
+  declineProposal,
+  countTodaysProposalAttempts,
+  recordProposalAttempt,
+  getClientByEmail,
+  createClientLoginToken,
+  getValidClientLoginToken,
+  markClientLoginTokenUsed,
+  countTodaysClientLoginRequests,
+  recordClientLoginRequest,
 };

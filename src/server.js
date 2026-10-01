@@ -10,6 +10,9 @@ const adminRouter = require('./routes/admin');
 const payRouter = require('./routes/pay');
 const clientsRouter = require('./routes/clients');
 const transactionsRouter = require('./routes/transactions');
+const proposeRouter = require('./routes/propose');
+const proposalsRouter = require('./routes/proposals');
+const portalRouter = require('./routes/portal');
 
 const REQUIRED_ENV = ['PAYSTACK_SECRET_KEY', 'SESSION_SECRET'];
 const missing = REQUIRED_ENV.filter((key) => !process.env[key]);
@@ -87,8 +90,11 @@ app.use(async (req, res, next) => {
 app.get('/', (req, res) => res.redirect('/admin'));
 app.use('/admin/clients', clientsRouter);
 app.use('/admin/transactions', transactionsRouter);
+app.use('/admin/proposals', proposalsRouter);
 app.use('/admin', adminRouter);
 app.use('/pay', payRouter);
+app.use('/propose', proposeRouter);
+app.use('/portal', portalRouter);
 
 app.use((req, res) => {
   res.status(404).send('Not found');

@@ -15,6 +15,7 @@
 
         <div class="card">
           <h2>New client</h2>
+          <% if (error) { %><p class="error"><%= error %></p><% } %>
           <form method="POST" action="/admin/clients">
             <label>Name
               <input type="text" name="name" required>

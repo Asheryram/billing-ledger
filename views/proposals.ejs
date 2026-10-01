@@ -1,0 +1,79 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Proposals — <%= businessName %></title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+  <div class="app-shell">
+    <%- include('partials/sidebar', { active: 'proposals' }) %>
+    <main class="app-main">
+      <div class="container">
+        <h1>Proposals</h1>
+        <p class="subtitle">Submitted from the public <a href="/propose" target="_blank" rel="noopener">proposal form</a>.</p>
+
+        <% if (error) { %><p class="error"><%= error %></p><% } %>
+
+        <div class="card">
+          <div class="top-nav">
+            <a href="/admin/proposals?status=pending" class="<%= status === 'pending' ? 'active' : '' %>">Pending</a>
+            <a href="/admin/proposals?status=accepted" class="<%= status === 'accepted' ? 'active' : '' %>">Accepted</a>
+            <a href="/admin/proposals?status=declined" class="<%= status === 'declined' ? 'active' : '' %>">Declined</a>
+          </div>
+
+          <% if (proposals.length === 0) { %>
+            <p class="empty-state">No <%= status %> proposals.</p>
+          <% } else { %>
+            <% proposals.forEach(p => { %>
+              <div class="project-row">
+                <div class="project-row-head">
+                  <div class="project-row-title"><%= p.name %></div>
+                  <div class="project-row-meta">
+                    <span class="muted" style="font-size:0.85rem"><%= p.email %></span>
+                    <span class="muted" style="font-size:0.8rem"><%= new Date(p.created_at).toLocaleDateString() %></span>
+                  </div>
+                </div>
+                <p style="white-space:pre-wrap"><%= p.description %></p>
+
+                <% if (status === 'pending') { %>
+                  <details class="edit-project" style="display:inline-block;margin-right:6px">
+                    <summary>Accept</summary>
+                    <div class="edit-form">
+                      <form method="POST" action="/admin/proposals/<%= p.id %>/accept">
+                        <label>Project name
+                          <input type="text" name="projectName" value="<%= p.name %>'s project" required>
+                        </label>
+                        <label>Repo or site link (optional)
+                          <input type="url" name="projectLink" placeholder="https://github.com/you/project">
+                        </label>
+                        <button type="submit" class="btn-success btn-sm">Confirm accept &amp; email client</button>
+                      </form>
+                    </div>
+                  </details>
+                  <details class="edit-project" style="display:inline-block">
+                    <summary>Decline</summary>
+                    <div class="edit-form">
+                      <form method="POST" action="/admin/proposals/<%= p.id %>/decline">
+                        <label>Note to include (optional)
+                          <input type="text" name="note" placeholder="A short reason, shown to the client">
+                        </label>
+                        <button type="submit" class="btn-danger btn-sm">Confirm decline &amp; email client</button>
+                      </form>
+                    </div>
+                  </details>
+                <% } else if (status === 'accepted') { %>
+                  <span class="badge badge-paid">Accepted</span>
+                <% } else { %>
+                  <span class="badge badge-canceled">Declined</span>
+                <% } %>
+              </div>
+            <% }) %>
+          <% } %>
+        </div>
+      </div>
+    </main>
+  </div>
+</body>
+</html>
