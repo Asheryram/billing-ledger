@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title><%= businessName %></title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+  <div class="container narrow">
+    <div class="card" style="text-align:center">
+      <p class="brand-mark"><%= businessName %></p>
+      <h1>Welcome</h1>
+      <p class="subtitle">Already working with us, or want to get started?</p>
+
+      <div style="display:flex;flex-direction:column;gap:10px;margin-top:20px">
+        <a href="/portal/login" class="btn" style="padding:12px;font-size:1rem">I'm a client — sign in</a>
+        <a href="/propose" class="btn btn-secondary" style="padding:12px;font-size:1rem">Propose a new project</a>
+      </div>
+    </div>
+  </div>
+</body>
+</html>

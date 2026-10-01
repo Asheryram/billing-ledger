@@ -87,7 +87,12 @@ app.use(async (req, res, next) => {
   }
 });
 
-app.get('/', (req, res) => res.redirect('/admin'));
+// The bare domain is what gets shared with clients (e.g. dropped in
+// WhatsApp), so it has to work for them with zero prior knowledge of the
+// app's URLs — it's a landing page with both client entry points, not a
+// shortcut into the admin area (that's reached directly at /admin by the one
+// person who already knows it exists).
+app.get('/', (req, res) => res.render('home-public', { businessName: process.env.BUSINESS_NAME || 'Your Business' }));
 app.use('/admin/clients', clientsRouter);
 app.use('/admin/transactions', transactionsRouter);
 app.use('/admin/proposals', proposalsRouter);
