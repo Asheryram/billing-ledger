@@ -779,3 +779,64 @@ details.edit-project .edit-form {
   margin: 8px auto 0;
   text-align: center;
 }
+
+/* Scoped to the public landing page only — the admin dashboard and client
+   portal keep the light, functional look. A dark base with a faint grid and
+   soft indigo glow reads as "engineering tool" rather than "generic form". */
+body.public-landing {
+  background:
+    radial-gradient(circle at 18% -10%, rgba(79, 70, 229, 0.35), transparent 42%),
+    radial-gradient(circle at 85% 0%, rgba(79, 70, 229, 0.18), transparent 38%),
+    #0b0d14;
+  position: relative;
+  min-height: 100vh;
+}
+
+body.public-landing::before {
+  content: '';
+  position: fixed;
+  inset: 0;
+  background-image:
+    linear-gradient(rgba(255, 255, 255, 0.05) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(255, 255, 255, 0.05) 1px, transparent 1px);
+  background-size: 44px 44px;
+  mask-image: radial-gradient(circle at 50% 0%, #000 0%, transparent 70%);
+  pointer-events: none;
+}
+
+body.public-landing .container { position: relative; z-index: 1; }
+
+body.public-landing .hero .brand-mark {
+  color: #a5b4fc;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  letter-spacing: 0.04em;
+}
+
+body.public-landing .hero .brand-mark::before { content: '> '; color: #6366f1; }
+
+body.public-landing .hero h1 { color: #fff; }
+body.public-landing .hero .subtitle { color: #9aa1ac; }
+
+body.public-landing .service-card {
+  background: rgba(255, 255, 255, 0.04);
+  border-color: rgba(255, 255, 255, 0.1);
+}
+
+body.public-landing .service-card h3 { color: #fff; }
+body.public-landing .service-card p { color: #9aa1ac; }
+body.public-landing .service-icon { background: rgba(99, 102, 241, 0.18); color: #a5b4fc; }
+
+body.public-landing .cta-card {
+  background: rgba(255, 255, 255, 0.04);
+  border-color: rgba(255, 255, 255, 0.1);
+}
+
+body.public-landing .cta-card h2 { color: #fff; }
+
+body.public-landing .btn-secondary {
+  background: transparent;
+  color: #e5e7eb;
+  border-color: rgba(255, 255, 255, 0.18);
+}
+
+body.public-landing .btn-secondary:hover { background: rgba(255, 255, 255, 0.06); }
