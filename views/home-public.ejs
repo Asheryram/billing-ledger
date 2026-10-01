@@ -3,17 +3,54 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title><%= businessName %></title>
+  <title><%= businessName %> — DevOps &amp; Full-Stack Engineering</title>
   <link rel="stylesheet" href="/static/style.css">
 </head>
 <body>
-  <div class="container narrow">
-    <div class="card" style="text-align:center">
+  <div class="container">
+    <div class="hero">
       <p class="brand-mark"><%= businessName %></p>
-      <h1>Welcome</h1>
-      <p class="subtitle">Already working with us, or want to get started?</p>
+      <h1>DevOps &amp; Full-Stack Engineering</h1>
+      <p class="subtitle">I design, build, and ship web applications end-to-end — from the database and APIs through to deployment and the infrastructure that runs them.</p>
+    </div>
 
-      <div style="display:flex;flex-direction:column;gap:10px;margin-top:20px">
+    <div class="service-grid">
+      <div class="service-card">
+        <div class="service-icon">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg>
+        </div>
+        <h3>Full-stack web apps</h3>
+        <p>Custom applications built end-to-end — database, backend, and a clean, usable interface.</p>
+      </div>
+
+      <div class="service-card">
+        <div class="service-icon">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17 1l4 4-4 4"/><path d="M3 11V9a4 4 0 0 1 4-4h14"/><path d="M7 23l-4-4 4-4"/><path d="M21 13v2a4 4 0 0 1-4 4H3"/></svg>
+        </div>
+        <h3>DevOps &amp; CI/CD</h3>
+        <p>Automated pipelines, containerization, and deploys that go out safely and often.</p>
+      </div>
+
+      <div class="service-card">
+        <div class="service-icon">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 10h-1.26A8 8 0 1 0 9 20h9a5 5 0 0 0 0-10z"/></svg>
+        </div>
+        <h3>Cloud infrastructure</h3>
+        <p>Provisioning, scaling, and monitoring the infrastructure your app runs on.</p>
+      </div>
+
+      <div class="service-card">
+        <div class="service-icon">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="6" height="6"/><path d="M9 2v2M15 2v2M9 20v2M15 20v2M2 9h2M2 15h2M20 9h2M20 15h2"/></svg>
+        </div>
+        <h3>API design &amp; integration</h3>
+        <p>Reliable, well-tested APIs that connect your systems and third-party services.</p>
+      </div>
+    </div>
+
+    <div class="card cta-card">
+      <h2>Get started</h2>
+      <div style="display:flex;flex-direction:column;gap:10px">
         <a href="/portal/login" class="btn" style="padding:12px;font-size:1rem">I'm a client — sign in</a>
         <a href="/propose" class="btn btn-secondary" style="padding:12px;font-size:1rem">Propose a new project</a>
       </div>
