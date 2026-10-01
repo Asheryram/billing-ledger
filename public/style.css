@@ -1,22 +1,23 @@
 :root {
-  color-scheme: light;
-  --bg: #f3f4f7;
-  --card: #ffffff;
-  --text: #14161a;
-  --muted: #6b7280;
-  --muted-light: #9aa1ac;
-  --border: #e6e8ec;
-  --accent: #4f46e5;
-  --accent-dark: #4338ca;
-  --accent-light: #eef2ff;
-  --success: #15803d;
-  --success-bg: #dcfce7;
-  --pending-bg: #fef3c7;
-  --pending-text: #92400e;
-  --danger: #b91c1c;
-  --danger-bg: #fee2e2;
-  --danger-text: #991b1b;
-  --shadow: 0 1px 2px rgba(16, 24, 40, 0.04), 0 1px 3px rgba(16, 24, 40, 0.06);
+  color-scheme: dark;
+  --bg: #0b0d14;
+  --surface: #161a24;
+  --card: #12141c;
+  --text: #e5e7eb;
+  --muted: #9aa1ac;
+  --muted-light: #6b7280;
+  --border: #242836;
+  --accent: #6366f1;
+  --accent-dark: #4f46e5;
+  --accent-light: rgba(99, 102, 241, 0.16);
+  --success: #4ade80;
+  --success-bg: rgba(74, 222, 128, 0.14);
+  --pending-bg: rgba(251, 191, 36, 0.14);
+  --pending-text: #fbbf24;
+  --danger: #f87171;
+  --danger-bg: rgba(248, 113, 113, 0.14);
+  --danger-text: #f87171;
+  --shadow: 0 1px 0 rgba(255, 255, 255, 0.04) inset, 0 10px 24px rgba(0, 0, 0, 0.35);
   --radius: 12px;
 }
 
@@ -25,10 +26,15 @@
 body {
   margin: 0;
   font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
-  background: var(--bg);
+  background:
+    radial-gradient(circle at 18% -10%, rgba(79, 70, 229, 0.35), transparent 42%),
+    radial-gradient(circle at 85% 0%, rgba(79, 70, 229, 0.18), transparent 38%),
+    var(--bg);
   color: var(--text);
   line-height: 1.5;
   -webkit-font-smoothing: antialiased;
+  position: relative;
+  min-height: 100vh;
 }
 
 a { color: var(--accent); }
@@ -42,7 +48,7 @@ a { color: var(--accent); }
 .sidebar {
   width: 232px;
   flex-shrink: 0;
-  background: #14161a;
+  background: #0d0f16;
   color: #e5e7eb;
   display: flex;
   flex-direction: column;
@@ -50,17 +56,21 @@ a { color: var(--accent); }
   position: sticky;
   top: 0;
   height: 100vh;
+  border-right: 1px solid var(--border);
 }
 
 .sidebar-brand {
   display: block;
   color: #fff;
-  font-weight: 800;
+  font-weight: 700;
   font-size: 1.05rem;
-  letter-spacing: -0.02em;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  letter-spacing: 0.01em;
   text-decoration: none;
   padding: 8px 12px 26px;
 }
+
+.sidebar-brand::before { content: '> '; color: var(--accent); }
 
 .sidebar-nav {
   display: flex;
@@ -157,6 +167,8 @@ a { color: var(--accent); }
   max-width: 1000px;
   margin: 0 auto;
   padding: 32px 20px 64px;
+  position: relative;
+  z-index: 1;
 }
 
 .container.narrow {
@@ -222,7 +234,7 @@ label input, label textarea, label select {
   font-size: 0.95rem;
   font-family: inherit;
   font-weight: 400;
-  background: #fff;
+  background: var(--surface);
   color: var(--text);
   transition: border-color 0.15s ease, box-shadow 0.15s ease;
 }
@@ -243,7 +255,7 @@ select {
   border-radius: 8px;
   font-size: 0.95rem;
   font-family: inherit;
-  background: #fff;
+  background: var(--surface);
   color: var(--text);
 }
 
@@ -269,15 +281,15 @@ button:hover, .btn:hover { background: var(--accent-dark); }
 button:active, .btn:active { transform: translateY(1px); }
 
 .btn-secondary {
-  background: #fff;
+  background: transparent;
   color: var(--text);
   border: 1px solid var(--border);
 }
 
-.btn-secondary:hover { background: #f7f8fa; }
+.btn-secondary:hover { background: var(--surface); }
 
 .btn-danger {
-  background: #fff;
+  background: transparent;
   color: var(--danger-text);
   border: 1px solid var(--danger-bg);
 }
@@ -285,7 +297,7 @@ button:active, .btn:active { transform: translateY(1px); }
 .btn-danger:hover { background: var(--danger-bg); }
 
 .btn-success {
-  background: #fff;
+  background: transparent;
   color: var(--success);
   border: 1px solid var(--success-bg);
 }
@@ -323,7 +335,7 @@ th {
   white-space: nowrap;
 }
 
-tbody tr:hover { background: #fafbfc; }
+tbody tr:hover { background: var(--surface); }
 tbody tr:last-child td { border-bottom: none; }
 
 .badge {
@@ -381,14 +393,14 @@ tbody tr:last-child td { border-bottom: none; }
   border-radius: 8px;
   font-size: 0.82rem;
   color: var(--muted);
-  background: #fafbfc;
+  background: var(--surface);
 }
 
 .top-nav {
   display: inline-flex;
   gap: 2px;
   margin-bottom: 24px;
-  background: #eceef2;
+  background: var(--surface);
   padding: 3px;
   border-radius: 9px;
 }
@@ -404,7 +416,7 @@ tbody tr:last-child td { border-bottom: none; }
 }
 
 .top-nav a:hover { color: var(--text); }
-.top-nav a.active { background: #fff; color: var(--text); box-shadow: var(--shadow); }
+.top-nav a.active { background: var(--card); color: var(--text); box-shadow: var(--shadow); }
 
 .status-pill {
   display: inline-block;
@@ -416,7 +428,7 @@ tbody tr:last-child td { border-bottom: none; }
 
 .status-active { background: var(--success-bg); color: var(--success); }
 .status-on_hold { background: var(--pending-bg); color: var(--pending-text); }
-.status-done { background: #e5e7eb; color: #374151; }
+.status-done { background: rgba(255, 255, 255, 0.1); color: #d1d5db; }
 
 .amount-display {
   font-size: 2.5rem;
@@ -496,7 +508,7 @@ details.edit-project summary {
 }
 
 details.edit-project summary::-webkit-details-marker { display: none; }
-details.edit-project summary:hover { background: #e0e4fc; }
+details.edit-project summary:hover { background: rgba(99, 102, 241, 0.26); }
 
 details.edit-project summary::before {
   content: '▸';
@@ -511,7 +523,7 @@ details.edit-project[open] summary::before {
 details.edit-project .edit-form {
   margin-top: 12px;
   padding: 16px;
-  background: #fafbfc;
+  background: var(--surface);
   border: 1px solid var(--border);
   border-radius: 8px;
   min-width: 260px;
@@ -568,6 +580,8 @@ details.edit-project .edit-form {
   font-size: 0.85rem;
   font-family: inherit;
   min-width: 220px;
+  background: var(--surface);
+  color: var(--text);
 }
 
 @media (max-width: 640px) {
@@ -576,11 +590,15 @@ details.edit-project .edit-form {
 }
 
 .brand-mark {
-  font-weight: 800;
+  font-weight: 700;
   font-size: 1.1rem;
-  letter-spacing: -0.02em;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  letter-spacing: 0.01em;
+  color: #a5b4fc;
   margin-bottom: 4px;
 }
+
+.brand-mark::before { content: '> '; color: var(--accent); }
 
 .dashboard-grid {
   display: grid;
@@ -602,7 +620,7 @@ details.edit-project .edit-form {
 
 .dashboard-card:hover {
   transform: translateY(-2px);
-  box-shadow: 0 6px 16px rgba(16, 24, 40, 0.1);
+  box-shadow: 0 1px 0 rgba(255, 255, 255, 0.04) inset, 0 8px 24px rgba(99, 102, 241, 0.25);
 }
 
 .dashboard-card-label {
@@ -780,19 +798,11 @@ details.edit-project .edit-form {
   text-align: center;
 }
 
-/* Scoped to the public landing page only — the admin dashboard and client
-   portal keep the light, functional look. A dark base with a faint grid and
-   soft indigo glow reads as "engineering tool" rather than "generic form". */
-body.public-landing {
-  background:
-    radial-gradient(circle at 18% -10%, rgba(79, 70, 229, 0.35), transparent 42%),
-    radial-gradient(circle at 85% 0%, rgba(79, 70, 229, 0.18), transparent 38%),
-    #0b0d14;
-  position: relative;
-  min-height: 100vh;
-}
-
-body.public-landing::before {
+/* The grid + glow backdrop is global (not just the landing page) — every
+   page in the app is dark-themed now, driven mostly by the :root tokens
+   above; this is the one piece that can't be a token since it's a layered
+   background image, not a single color. */
+body::before {
   content: '';
   position: fixed;
   inset: 0;
@@ -803,40 +813,3 @@ body.public-landing::before {
   mask-image: radial-gradient(circle at 50% 0%, #000 0%, transparent 70%);
   pointer-events: none;
 }
-
-body.public-landing .container { position: relative; z-index: 1; }
-
-body.public-landing .hero .brand-mark {
-  color: #a5b4fc;
-  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-  letter-spacing: 0.04em;
-}
-
-body.public-landing .hero .brand-mark::before { content: '> '; color: #6366f1; }
-
-body.public-landing .hero h1 { color: #fff; }
-body.public-landing .hero .subtitle { color: #9aa1ac; }
-
-body.public-landing .service-card {
-  background: rgba(255, 255, 255, 0.04);
-  border-color: rgba(255, 255, 255, 0.1);
-}
-
-body.public-landing .service-card h3 { color: #fff; }
-body.public-landing .service-card p { color: #9aa1ac; }
-body.public-landing .service-icon { background: rgba(99, 102, 241, 0.18); color: #a5b4fc; }
-
-body.public-landing .cta-card {
-  background: rgba(255, 255, 255, 0.04);
-  border-color: rgba(255, 255, 255, 0.1);
-}
-
-body.public-landing .cta-card h2 { color: #fff; }
-
-body.public-landing .btn-secondary {
-  background: transparent;
-  color: #e5e7eb;
-  border-color: rgba(255, 255, 255, 0.18);
-}
-
-body.public-landing .btn-secondary:hover { background: rgba(255, 255, 255, 0.06); }
