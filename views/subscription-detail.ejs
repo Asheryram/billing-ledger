@@ -1,0 +1,266 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title><%= sub.client_name %> subscription — <%= businessName %></title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+  <div class="app-shell">
+    <%- include('partials/sidebar', { active: 'subscriptions' }) %>
+    <main class="app-main">
+      <div class="container">
+        <h1><%= sub.client_name %></h1>
+        <p class="subtitle"><%= sub.plan_name %><% if (sub.project_name) { %> · project <%= sub.project_name %><% } else { %> · <strong>no project yet</strong><% } %></p>
+        <p><a href="/admin/subscriptions">&larr; All subscriptions</a></p>
+
+        <% if (msg) { %><p class="notice"><%= msg %></p><% } %>
+        <% if (err) { %><p class="error"><%= err %></p><% } %>
+
+        <div class="card">
+          <div class="stat-row">
+            <div class="stat">
+              <div class="stat-label">Status</div>
+              <div class="stat-value"><span class="badge stage-<%= view.stageClass %>"><%= view.exempt ? view.label : view.stage %></span></div>
+              <% if (!view.exempt) { %><div class="muted" style="margin-top:4px"><%= view.label %></div><% } %>
+            </div>
+            <div class="stat">
+              <div class="stat-label">Due</div>
+              <div class="stat-value"><%= view.dueAt.slice(0, 10) %></div>
+            </div>
+            <div class="stat">
+              <div class="stat-label">Grace ends</div>
+              <div class="stat-value"><%= view.graceEndsAt.slice(0, 10) %></div>
+            </div>
+            <div class="stat">
+              <div class="stat-label">Suspended from</div>
+              <div class="stat-value"><%= view.suspendsAt.slice(0, 10) %></div>
+            </div>
+            <div class="stat">
+              <div class="stat-label">Renewal</div>
+              <div class="stat-value"><%= money(sub.amount) %> <%= currency %></div>
+              <div class="muted" style="margin-top:4px"><%= sub.billing_interval %></div>
+            </div>
+          </div>
+          <% if (sub.mode !== 'auto') { %>
+            <p class="notice" style="margin-top:14px">Mode: <strong><%= sub.mode %></strong>.
+              <% if (sub.mode === 'exempt' || sub.mode === 'paused') { %>This client is never restricted and not invoiced.<% } %>
+              <% if (sub.mode === 'canceled') { %>No more renewal invoices. The subscription will still run out on schedule.<% } %>
+            </p>
+          <% } %>
+          <% if (sub.courtesy_until && new Date(sub.courtesy_until) > new Date(sub.paid_through)) { %>
+            <p class="muted" style="margin-top:10px">Courtesy extension active until <%= sub.courtesy_until.slice(0, 10) %>.</p>
+          <% } %>
+        </div>
+
+        <div class="card">
+          <h2>Settings for the app</h2>
+          <% if (!project) { %>
+            <p class="error">This subscription is not attached to a project yet, so there is nothing for an app to check. Use <strong>Edit plan, price and timings</strong> below to choose its project.</p>
+          <% } else { %>
+            <p class="muted">
+              The licence belongs to the project <strong><%= project.name %></strong>, and covers everything that project has to pay for.
+              <% if (siblings.length) { %>
+                Its other subscriptions:
+                <% siblings.forEach((other, index) => { %><a href="/admin/subscriptions/<%= other.id %>"><%= other.plan_name %></a><%= index < siblings.length - 1 ? ', ' : '' %><% }) %>.
+              <% } else { %>
+                It has no other subscriptions.
+              <% } %>
+              Other projects of <%= sub.client_name %> are separate and are never affected by this one.
+            </p>
+            <% if (!publicKey) { %>
+              <p class="error">Licensing is not switched on: <code>LICENSE_PRIVATE_KEY</code> is not set here.</p>
+            <% } else { %>
+              <p class="muted">Put these two lines in <strong><%= project.name %></strong>'s environment. The public key can only check a licence, never create one, so it is safe to hand over.</p>
+              <pre class="code-block">LICENSE_URL=<%= licenseUrl %>
+LICENSE_PUBLIC_KEY=<%= publicKey %></pre>
+            <% } %>
+            <p class="muted" style="margin-top:12px">
+              <% if (!project.last_seen_at) { %>
+                This app has <strong>never checked in</strong>. Until it does, it is not being protected by this subscription.
+              <% } else {
+                   const hours = Math.floor((Date.now() - new Date(project.last_seen_at).getTime()) / 3600000); %>
+                Last check-in: <strong><%= hours < 1 ? 'just now' : (hours < 48 ? hours + ' hours ago' : Math.floor(hours / 24) + ' days ago') %></strong>
+                (<%= project.last_seen_at.slice(0, 16).replace('T', ' ') %> UTC)<% if (project.last_seen_version) { %>, version <%= project.last_seen_version %><% } %>, told it was <strong><%= project.last_seen_stage %></strong>.
+                <% if (hours > 72) { %><br><span class="error" style="display:inline-block;margin-top:6px">No check-in for over 3 days: the app may be down, or someone may have removed the check.</span><% } %>
+              <% } %>
+            </p>
+          <% } %>
+        </div>
+
+        <div class="card">
+          <h2>Actions</h2>
+
+          <details class="edit-project">
+            <summary>Create the renewal invoice now</summary>
+            <div class="edit-form">
+              <p class="muted">Normally this happens by itself <%= sub.invoice_lead_days %> days before it renews. Use it to bill early or to re-issue a canceled one. It is emailed to the client.</p>
+              <form method="POST" action="/admin/subscriptions/<%= sub.id %>/renewal-invoice">
+                <button type="submit" class="btn-sm" <%= sub.open_invoice_id ? 'disabled' : '' %>>
+                  <%= sub.open_invoice_id ? 'There is already an unpaid invoice' : 'Create and email the invoice' %>
+                </button>
+              </form>
+            </div>
+          </details>
+
+          <details class="edit-project">
+            <summary>Give extra days (courtesy)</summary>
+            <div class="edit-form">
+              <p class="muted">Counted from today if they are already overdue. It is recorded with your reason.</p>
+              <form method="POST" action="/admin/subscriptions/<%= sub.id %>/courtesy">
+                <label>Extra days
+                  <input type="number" name="days" min="1" max="90" value="7" required>
+                </label>
+                <label>Reason
+                  <input type="text" name="reason" placeholder="e.g. salary delayed, promised payment on Friday" required>
+                </label>
+                <button type="submit" class="btn-sm">Extend</button>
+              </form>
+            </div>
+          </details>
+
+          <details class="edit-project">
+            <summary>Exempt, pause or cancel</summary>
+            <div class="edit-form">
+              <p class="muted">
+                <strong>auto</strong> follows the schedule. <strong>exempt</strong> and <strong>paused</strong> mean never restricted and no invoices (a friend, a pilot, or a short break).
+                <strong>canceled</strong> stops new invoices but lets the subscription run out normally.
+              </p>
+              <form method="POST" action="/admin/subscriptions/<%= sub.id %>/mode">
+                <label>Mode
+                  <select name="mode">
+                    <% modes.forEach(m => { %><option value="<%= m %>" <%= m === sub.mode ? 'selected' : '' %>><%= m %></option><% }) %>
+                  </select>
+                </label>
+                <label>Reason
+                  <input type="text" name="reason" required>
+                </label>
+                <button type="submit" class="btn-sm">Change mode</button>
+              </form>
+            </div>
+          </details>
+
+          <details class="edit-project">
+            <summary>Set the paid through date by hand</summary>
+            <div class="edit-form">
+              <p class="muted">For a client who has already paid before you set this up, or to fix a mistake. Normally a payment moves this date by itself.</p>
+              <form method="POST" action="/admin/subscriptions/<%= sub.id %>/paid-through">
+                <label>Paid through
+                  <input type="date" name="paidThrough" value="<%= sub.paid_through.slice(0, 10) %>" required>
+                </label>
+                <label>Reason
+                  <input type="text" name="reason" placeholder="e.g. paid by bank transfer on 3 Nov" required>
+                </label>
+                <button type="submit" class="btn-sm">Set date</button>
+              </form>
+            </div>
+          </details>
+
+          <details class="edit-project">
+            <summary>Edit plan, price and timings</summary>
+            <div class="edit-form">
+              <form method="POST" action="/admin/subscriptions/<%= sub.id %>/edit">
+                <label>Plan name
+                  <input type="text" name="planName" value="<%= sub.plan_name %>" required>
+                </label>
+                <label>Amount (<%= currency %>)
+                  <input type="number" name="amount" step="0.01" min="0.01" value="<%= (sub.amount / 100).toFixed(2) %>" required>
+                </label>
+                <label>Renews
+                  <select name="interval">
+                    <% intervals.forEach(i => { %><option value="<%= i %>" <%= i === sub.billing_interval ? 'selected' : '' %>><%= i %></option><% }) %>
+                  </select>
+                </label>
+                <label>Grace days
+                  <input type="number" name="graceDays" min="0" max="90" value="<%= sub.grace_days %>" required>
+                </label>
+                <label>Suspend after (days past due)
+                  <input type="number" name="suspendAfterDays" min="0" max="365" value="<%= sub.suspend_after_days %>" required>
+                </label>
+                <label>Invoice this many days before renewal
+                  <input type="number" name="invoiceLeadDays" min="0" max="60" value="<%= sub.invoice_lead_days %>" required>
+                </label>
+                <label>Project
+                  <select name="projectId">
+                    <option value="">None</option>
+                    <% projects.forEach(p => { %><option value="<%= p.id %>" <%= p.id === sub.project_id ? 'selected' : '' %>><%= p.name %></option><% }) %>
+                  </select>
+                </label>
+                <label style="flex-direction:row;align-items:center;gap:8px">
+                  <input type="checkbox" name="autoInvoice" <%= sub.auto_invoice ? 'checked' : '' %> style="width:auto">
+                  Create renewal invoices automatically
+                </label>
+                <label>Note
+                  <input type="text" name="note" value="<%= sub.note || '' %>">
+                </label>
+                <button type="submit" class="btn-sm">Save changes</button>
+              </form>
+            </div>
+          </details>
+        </div>
+
+        <div class="card">
+          <h2>Invoices</h2>
+          <% if (invoices.length === 0) { %>
+            <p class="empty-state">No renewal invoices yet.</p>
+          <% } else { %>
+            <div class="table-wrap">
+            <table>
+              <thead><tr><th>Reference</th><th>Period</th><th>Amount</th><th>Status</th><th></th></tr></thead>
+              <tbody>
+                <% invoices.forEach(inv => { %>
+                  <tr>
+                    <td><%= inv.invoice_number %></td>
+                    <td><%= inv.period_start ? inv.period_start.slice(0, 10) + ' to ' + inv.period_end.slice(0, 10) : '—' %></td>
+                    <td><%= money(inv.amount) %> <%= inv.currency %></td>
+                    <td>
+                      <% if (inv.status === 'paid') { %><span class="badge badge-paid">Paid</span>
+                      <% } else if (inv.status === 'canceled') { %><span class="badge badge-canceled">Canceled</span>
+                      <% } else { %><span class="badge badge-pending">Pending</span><% } %>
+                    </td>
+                    <td>
+                      <% if (inv.status === 'pending') { %><a href="/pay/<%= inv.id %>" class="btn btn-sm btn-secondary" target="_blank" rel="noopener">Pay link</a><% } %>
+                    </td>
+                  </tr>
+                <% }) %>
+              </tbody>
+            </table>
+            </div>
+          <% } %>
+        </div>
+
+        <% if (payload) { %>
+          <div class="card">
+            <h2>What the app is told right now</h2>
+            <p class="muted">For the whole project, not just this subscription.</p>
+            <pre class="code-block"><%= JSON.stringify(payload, null, 2) %></pre>
+          </div>
+        <% } %>
+
+        <div class="card">
+          <h2>History</h2>
+          <% if (events.length === 0) { %>
+            <p class="empty-state">Nothing yet.</p>
+          <% } else { %>
+            <div class="table-wrap">
+            <table>
+              <thead><tr><th>When (UTC)</th><th>What</th><th>Detail</th></tr></thead>
+              <tbody>
+                <% events.forEach(e => { %>
+                  <tr>
+                    <td class="muted" style="white-space:nowrap"><%= e.at.slice(0, 16).replace('T', ' ') %></td>
+                    <td><%= e.kind.replace(/_/g, ' ') %></td>
+                    <td><%= e.detail %></td>
+                  </tr>
+                <% }) %>
+              </tbody>
+            </table>
+            </div>
+          <% } %>
+        </div>
+      </div>
+    </main>
+  </div>
+</body>
+</html>

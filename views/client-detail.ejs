@@ -68,6 +68,24 @@
                     <% if (p.link) { %><a href="<%= p.link %>" target="_blank" rel="noopener" class="muted" style="font-size:0.85rem">Open link &#8599;</a><% } %>
                   </div>
                 </div>
+                <p class="muted" style="margin:8px 0 0;font-size:0.85rem">
+                  <% if (p.subscriptions && p.subscriptions.length) { %>
+                    <%= p.subscriptions.length %> subscription<%= p.subscriptions.length === 1 ? '' : 's' %>:
+                    <% p.subscriptions.forEach((row, index) => { %><a href="/admin/subscriptions/<%= row.sub.id %>"><%= row.sub.plan_name %></a> <span class="badge stage-<%= row.view.stageClass %>"><%= row.view.exempt ? row.view.label : row.view.stage %></span><%= index < p.subscriptions.length - 1 ? ' · ' : '' %><% }) %>
+                  <% } else { %>
+                    No subscription yet. <a href="/admin/subscriptions?client=<%= clientRecord.id %>">Add one</a>.
+                  <% } %>
+                </p>
+                <% if (p.licenseUrl && publicKey) { %>
+                  <details class="edit-project">
+                    <summary>Licence settings for this app</summary>
+                    <div class="edit-form">
+                      <p class="muted">Put these in <strong><%= p.name %></strong>'s environment. They cover all of this project's subscriptions, and nothing else of <%= clientRecord.name %>'s.</p>
+                      <pre class="code-block">LICENSE_URL=<%= p.licenseUrl %>
+LICENSE_PUBLIC_KEY=<%= publicKey %></pre>
+                    </div>
+                  </details>
+                <% } %>
                 <details class="edit-project">
                   <summary>Edit</summary>
                   <div class="edit-form">
@@ -103,6 +121,25 @@
             </label>
             <button type="submit">Add project</button>
           </form>
+        </div>
+
+        <div class="card">
+          <h2>Subscriptions</h2>
+          <% if (subscriptions.length === 0) { %>
+            <p class="empty-state">No subscription for this client. <a href="/admin/subscriptions?client=<%= clientRecord.id %>">Add one</a>.</p>
+          <% } else { %>
+            <% subscriptions.forEach(({ sub, view }) => { %>
+              <div class="project-row">
+                <div class="project-row-head">
+                  <div class="project-row-title"><a href="/admin/subscriptions/<%= sub.id %>"><%= sub.plan_name %></a> <span class="muted" style="font-weight:400;font-size:0.85rem"><%= sub.project_name ? '(' + sub.project_name + ')' : '(no project)' %></span></div>
+                  <div class="project-row-meta">
+                    <span class="badge stage-<%= view.stageClass %>"><%= view.exempt ? view.label : view.stage %></span>
+                    <span class="muted" style="font-size:0.85rem">paid through <%= sub.paid_through.slice(0, 10) %></span>
+                  </div>
+                </div>
+              </div>
+            <% }) %>
+          <% } %>
         </div>
 
         <div class="card">

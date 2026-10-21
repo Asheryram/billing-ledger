@@ -3,6 +3,8 @@ const router = express.Router();
 const db = require('../db');
 const paystack = require('../paystack');
 const { sendAdminEmail } = require('../mailer');
+const { baseUrl } = require('../baseUrl');
+const { recordPayment } = require('../subscriptions');
 
 // Mounted before the global body parsers in server.js so req.body here is
 // the raw Buffer Paystack's signature is computed over — parsing it as JSON
@@ -14,29 +16,49 @@ router.post('/paystack', express.raw({ type: '*/*' }), async (req, res) => {
     return res.status(401).send('Invalid signature');
   }
 
-  // Acknowledge immediately; Paystack retries if it doesn't get a fast 200.
-  res.sendStatus(200);
-
   let event;
   try {
     event = JSON.parse(req.body.toString('utf8'));
   } catch (err) {
     console.error('Webhook payload was not valid JSON:', err.message);
-    return;
+    return res.sendStatus(400);
   }
 
-  if (event.event === 'charge.success') {
-    const { reference, amount, status } = event.data;
-    const invoice = await db.findByReference(reference);
-    if (invoice && status === 'success' && amount === invoice.amount) {
-      const justPaid = await db.markPaid(invoice.id, reference);
-      if (justPaid) {
-        sendAdminEmail({
-          subject: `Invoice ${invoice.invoice_number} paid`,
-          text: `${invoice.invoice_number} — ${(invoice.amount / 100).toFixed(2)} ${invoice.currency} from ${invoice.client_name}, paid via Paystack (webhook).`,
-        });
-      }
+  if (event.event !== 'charge.success') return res.sendStatus(200);
+
+  // The work happens BEFORE the reply, not after it. On a serverless host the
+  // function can be frozen the moment the response is sent, which used to mean
+  // a paid invoice that never got recorded if the customer had closed their
+  // browser. Paystack is happy to wait a few seconds; and if this fails, a 500
+  // makes Paystack send the event again rather than lose it.
+  try {
+    const { reference, amount, status, currency, paid_at: paidAt, metadata } = event.data;
+    if (status !== 'success') return res.sendStatus(200);
+
+    // The reference changes every time a client opens the pay page, so a client
+    // who paid the first attempt after starting a second would not match it.
+    // The invoice id we put in the metadata does not change.
+    let invoice = await db.findByReference(reference);
+    if (!invoice && metadata && metadata.invoice_id) invoice = await db.getInvoice(metadata.invoice_id);
+    if (!invoice) return res.sendStatus(200); // not one of ours
+
+    if (amount !== invoice.amount || (currency && currency !== invoice.currency)) {
+      // Real money, wrong amount. Never guess; tell a human.
+      await sendAdminEmail({
+        subject: `Payment does not match invoice ${invoice.invoice_number}`,
+        text:
+          `Paystack reported ${(amount / 100).toFixed(2)} ${currency || ''} (reference ${reference}) ` +
+          `for ${invoice.invoice_number}, which is for ${(invoice.amount / 100).toFixed(2)} ${invoice.currency}. ` +
+          `The invoice has NOT been marked paid. Check it in your Paystack dashboard.`,
+      });
+      return res.sendStatus(200);
     }
+
+    await recordPayment(invoice, reference, { base: baseUrl(req), via: 'paystack', paidAt });
+    return res.sendStatus(200);
+  } catch (err) {
+    console.error('Webhook processing failed:', err.message);
+    return res.sendStatus(500);
   }
 });
 

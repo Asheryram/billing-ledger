@@ -6,12 +6,25 @@ const { hashPassword } = require('./password');
 // With TURSO_DATABASE_URL set, this talks to a real Turso database over the
 // network. Without it, it falls back to a local libSQL file — same client,
 // same SQL, so local dev needs no external account.
-const client = process.env.TURSO_DATABASE_URL
+// An explicit DB_FILE always wins over Turso. The app loads .env on startup, which
+// holds the real Turso credentials, so a test that sets DB_FILE must be
+// guaranteed never to reach the live database whatever else is in the environment.
+const useRemote = process.env.TURSO_DATABASE_URL && !process.env.DB_FILE;
+const client = useRemote
   ? createClient({
       url: process.env.TURSO_DATABASE_URL,
       authToken: process.env.TURSO_AUTH_TOKEN,
     })
-  : createClient({ url: `file:${path.join(__dirname, '..', 'data', 'invoices.db')}` });
+  : createClient({ url: `file:${process.env.DB_FILE || path.join(__dirname, '..', 'data', 'invoices.db')}` });
+
+
+// Says plainly which database this process is using, once at startup, so it is
+// never a guess whether a run touched the live Turso database or a local file.
+console.log(
+  useRemote
+    ? `Database in use: Turso (remote), ${new URL(process.env.TURSO_DATABASE_URL.replace(/^libsql:/, 'https:')).host}`
+    : `Database in use: local file, ${process.env.DB_FILE || path.join(__dirname, '..', 'data', 'invoices.db')}`
+);
 
 const INVOICE_PREFIX = process.env.INVOICE_PREFIX || 'SAGEINV';
 
@@ -185,6 +198,63 @@ async function init() {
     )
   `);
 
+  // One row per client app that has to be paid for. paid_through is when the
+  // money runs out; everything else (stage, reminders, what the client app is
+  // told) is worked out from it, so there is only one date to keep right.
+  await client.execute(`
+    CREATE TABLE IF NOT EXISTS subscriptions (
+      id TEXT PRIMARY KEY,
+      app_key TEXT NOT NULL UNIQUE,
+      client_id TEXT NOT NULL REFERENCES clients(id),
+      project_id TEXT REFERENCES projects(id),
+      plan_name TEXT NOT NULL,
+      amount INTEGER NOT NULL,
+      currency TEXT NOT NULL,
+      billing_interval TEXT NOT NULL DEFAULT 'monthly',
+      paid_through TEXT NOT NULL,
+      courtesy_until TEXT,
+      grace_days INTEGER NOT NULL DEFAULT 7,
+      suspend_after_days INTEGER NOT NULL DEFAULT 30,
+      invoice_lead_days INTEGER NOT NULL DEFAULT 14,
+      auto_invoice INTEGER NOT NULL DEFAULT 1,
+      mode TEXT NOT NULL DEFAULT 'auto',
+      note TEXT,
+      last_stage TEXT,
+      last_seen_at TEXT,
+      last_seen_version TEXT,
+      last_seen_stage TEXT,
+      created_at TEXT NOT NULL
+    )
+  `);
+
+  // Everything that happens to a subscription, newest last. When a client asks
+  // "why was I restricted?" this is the answer.
+  await client.execute(`
+    CREATE TABLE IF NOT EXISTS subscription_events (
+      id TEXT PRIMARY KEY,
+      subscription_id TEXT NOT NULL REFERENCES subscriptions(id),
+      at TEXT NOT NULL,
+      kind TEXT NOT NULL,
+      detail TEXT
+    )
+  `);
+  await client.execute(
+    'CREATE INDEX IF NOT EXISTS idx_subscription_events_sub ON subscription_events(subscription_id, at)'
+  );
+
+  // The UNIQUE key is what makes a reminder go out once per billing period even
+  // if the daily job runs twice at the same moment.
+  await client.execute(`
+    CREATE TABLE IF NOT EXISTS subscription_notices (
+      id TEXT PRIMARY KEY,
+      subscription_id TEXT NOT NULL REFERENCES subscriptions(id),
+      period_key TEXT NOT NULL,
+      kind TEXT NOT NULL,
+      claimed_at TEXT NOT NULL,
+      UNIQUE(subscription_id, period_key, kind)
+    )
+  `);
+
   // Best-effort migration for a database created before clients/projects, or
   // categories/parties, existed — CREATE TABLE IF NOT EXISTS above won't add
   // columns to a table that already exists without them.
@@ -194,6 +264,16 @@ async function init() {
     'ALTER TABLE transactions ADD COLUMN category_id TEXT',
     'ALTER TABLE transactions ADD COLUMN party TEXT',
     'ALTER TABLE transactions ADD COLUMN party_id TEXT',
+    'ALTER TABLE invoices ADD COLUMN subscription_id TEXT',
+    'ALTER TABLE invoices ADD COLUMN period_start TEXT',
+    'ALTER TABLE invoices ADD COLUMN period_end TEXT',
+    'ALTER TABLE invoices ADD COLUMN due_date TEXT',
+    'ALTER TABLE invoices ADD COLUMN applied_through TEXT',
+    // A project is an app, and the app asks about ITSELF: its own licence key and check-ins.
+    'ALTER TABLE projects ADD COLUMN app_key TEXT',
+    'ALTER TABLE projects ADD COLUMN last_seen_at TEXT',
+    'ALTER TABLE projects ADD COLUMN last_seen_version TEXT',
+    'ALTER TABLE projects ADD COLUMN last_seen_stage TEXT',
   ]) {
     try {
       await client.execute(stmt);
@@ -217,6 +297,33 @@ async function init() {
     );
   }
 
+  // At most one live renewal invoice per subscription period. A second attempt
+  // to create the same period (the job running twice, two admins clicking at
+  // once) fails here instead of billing the client twice. A canceled invoice
+  // is out of the way, so the period can be invoiced again.
+  await client.execute(`
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_invoices_subscription_period
+    ON invoices(subscription_id, period_start)
+    WHERE subscription_id IS NOT NULL AND status != 'canceled'
+  `);
+
+  // Every project is an app with its own licence key: the thing a client app asks about.
+  await client.execute('CREATE UNIQUE INDEX IF NOT EXISTS idx_projects_app_key ON projects(app_key) WHERE app_key IS NOT NULL');
+  // A project that already had a subscription keeps that subscription's key, so an app
+  // already pointed at it carries on working. Every other project is given a fresh one.
+  await client.execute(`
+    UPDATE projects SET
+      app_key = (SELECT s.app_key FROM subscriptions s WHERE s.project_id = projects.id ORDER BY s.created_at LIMIT 1),
+      last_seen_at = (SELECT s.last_seen_at FROM subscriptions s WHERE s.project_id = projects.id ORDER BY s.created_at LIMIT 1),
+      last_seen_version = (SELECT s.last_seen_version FROM subscriptions s WHERE s.project_id = projects.id ORDER BY s.created_at LIMIT 1),
+      last_seen_stage = (SELECT s.last_seen_stage FROM subscriptions s WHERE s.project_id = projects.id ORDER BY s.created_at LIMIT 1)
+    WHERE app_key IS NULL AND EXISTS (SELECT 1 FROM subscriptions s WHERE s.project_id = projects.id)
+  `);
+  const unkeyed = await client.execute('SELECT id FROM projects WHERE app_key IS NULL');
+  for (const row of unkeyed.rows) {
+    await client.execute({ sql: 'UPDATE projects SET app_key = ? WHERE id = ?', args: [newAppKey(), row.id] });
+  }
+
   await seedDefaultCategories();
   await seedAdminCredentials();
 }
@@ -234,7 +341,9 @@ async function seedAdminCredentials() {
   const initialPassword = process.env.ADMIN_PASSWORD || crypto.randomBytes(16).toString('base64url');
 
   await client.execute({
-    sql: 'INSERT INTO admin_credentials (id, password_hash, updated_at) VALUES (1, ?, ?)',
+    // OR IGNORE: two instances starting on an empty database at once must not crash
+    // each other. Whichever gets there first sets the password.
+    sql: 'INSERT OR IGNORE INTO admin_credentials (id, password_hash, updated_at) VALUES (1, ?, ?)',
     args: [hashPassword(initialPassword), new Date().toISOString()],
   });
 
@@ -350,26 +459,64 @@ function generateId() {
   return crypto.randomBytes(5).toString('hex');
 }
 
-// Count-based rather than a dedicated counter table: fine for a single-admin
-// tool with no deletes (only cancel, which keeps the row), so it stays
-// monotonic without needing transactional locking.
-async function nextInvoiceNumber() {
-  const result = await client.execute('SELECT COUNT(*) as count FROM invoices');
-  const count = Number(result.rows[0].count);
-  return `${INVOICE_PREFIX}-${String(count + 1).padStart(4, '0')}`;
+// An identifier, not a secret: the licence it unlocks is signed, so knowing a key reveals
+// nothing and forges nothing.
+function newAppKey() {
+  return `app_${crypto.randomBytes(12).toString('hex')}`;
 }
 
-async function createInvoice({ clientId, projectId, clientName, clientEmail, description, amount, currency }) {
-  const id = generateId();
-  const invoiceNumber = await nextInvoiceNumber();
+async function createInvoice({
+  clientId,
+  projectId,
+  clientName,
+  clientEmail,
+  description,
+  amount,
+  currency,
+  subscriptionId,
+  periodStart,
+  periodEnd,
+  dueDate,
+}) {
   const createdAt = new Date().toISOString();
-  await client.execute({
-    sql: `INSERT INTO invoices
-            (id, invoice_number, client_id, project_id, client_name, client_email, description, amount, currency, status, created_at)
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?)`,
-    args: [id, invoiceNumber, clientId || null, projectId || null, clientName, clientEmail, description || '', amount, currency, createdAt],
-  });
-  return getInvoice(id);
+  let lastError;
+  // A collision on the invoice number just means someone else took it a moment
+  // ago; look again and take the next one.
+  for (let attempt = 0; attempt < 6; attempt++) {
+    const id = generateId();
+    try {
+      await client.execute({
+        sql: `INSERT INTO invoices
+                (id, invoice_number, client_id, project_id, client_name, client_email, description, amount, currency,
+                 status, created_at, subscription_id, period_start, period_end, due_date)
+              VALUES (?, ? || printf('%04d', (SELECT COUNT(*) + 1 FROM invoices)), ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?)`,
+        args: [
+          id,
+          `${INVOICE_PREFIX}-`,
+          clientId || null,
+          projectId || null,
+          clientName,
+          clientEmail,
+          description || '',
+          amount,
+          currency,
+          createdAt,
+          subscriptionId || null,
+          periodStart || null,
+          periodEnd || null,
+          dueDate || null,
+        ],
+      });
+      return getInvoice(id);
+    } catch (err) {
+      lastError = err;
+      // Only the invoice number is worth retrying. The subscription-period
+      // guard is the caller's to handle: it means "already invoiced".
+      if (/UNIQUE/i.test(err.message) && /invoice_number/i.test(err.message)) continue;
+      throw err;
+    }
+  }
+  throw lastError;
 }
 
 async function getInvoice(id) {
@@ -453,11 +600,11 @@ async function logInvoiceIncome(id, note) {
   });
 }
 
-async function markPaid(id, reference) {
+async function markPaid(id, reference, paidAt = new Date()) {
   const result = await client.execute({
     sql: `UPDATE invoices SET status = 'paid', paystack_reference = ?, paid_at = ?
           WHERE id = ? AND status != 'paid'`,
-    args: [reference, new Date().toISOString(), id],
+    args: [reference, new Date(paidAt).toISOString(), id],
   });
   const justPaid = result.rowsAffected > 0;
 
@@ -473,12 +620,12 @@ async function markPaid(id, reference) {
 // transfer, mobile money sent directly rather than through checkout. Same
 // status guard as markPaid, so if a Paystack payment somehow also lands on
 // this invoice later, it's a no-op rather than double-counted income.
-async function markPaidManually(id, note) {
+async function markPaidManually(id, note, paidAt = new Date()) {
   const reference = `MANUAL-${Date.now()}`;
   const result = await client.execute({
     sql: `UPDATE invoices SET status = 'paid', paystack_reference = ?, paid_at = ?
           WHERE id = ? AND status != 'paid'`,
-    args: [reference, new Date().toISOString(), id],
+    args: [reference, new Date(paidAt).toISOString(), id],
   });
   const justPaid = result.rowsAffected > 0;
 
@@ -579,8 +726,8 @@ async function createProject({ clientId, name, status, link }) {
   const id = generateId();
   const createdAt = new Date().toISOString();
   await client.execute({
-    sql: 'INSERT INTO projects (id, client_id, name, status, link, created_at) VALUES (?, ?, ?, ?, ?, ?)',
-    args: [id, clientId, trimmedName, status || 'active', (link || '').trim(), createdAt],
+    sql: 'INSERT INTO projects (id, client_id, name, status, link, created_at, app_key) VALUES (?, ?, ?, ?, ?, ?, ?)',
+    args: [id, clientId, trimmedName, status || 'active', (link || '').trim(), createdAt, newAppKey()],
   });
   return getProject(id);
 }
@@ -1074,6 +1221,9 @@ async function recordClientLoginRequest(email) {
 }
 
 module.exports = {
+  raw: client,
+  generateId,
+  newAppKey,
   init,
   createInvoice,
   getInvoice,

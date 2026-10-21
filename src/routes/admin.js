@@ -6,6 +6,8 @@ const { requireAdmin } = require('../middleware/auth');
 const { baseUrl } = require('../baseUrl');
 const { hashPassword, verifyPassword } = require('../password');
 const { sendAdminEmail } = require('../mailer');
+const { recordPayment, describe: describeSubscription } = require('../subscriptions');
+const subscriptionStore = require('../subscriptionStore');
 
 function viewVars(extra = {}) {
   return {
@@ -125,20 +127,30 @@ router.post('/reset-password', async (req, res) => {
 // The landing page after login: an overview of both dashboards, plus a
 // glance at recent activity, without belonging to either one itself.
 router.get('/', requireAdmin, async (req, res) => {
-  const [invoiceStats, transactionStats, clients, recentInvoices, recentTransactions, trend] = await Promise.all([
+  const [invoiceStats, transactionStats, clients, recentInvoices, recentTransactions, trend, subscriptions] = await Promise.all([
     db.getInvoiceStats(),
     db.getTransactionStats(),
     db.listClients(),
     db.listInvoices({ limit: 5 }),
     db.listTransactions({ limit: 5 }),
     db.getDailyNetTrend(14),
+    subscriptionStore.listSubscriptions(),
   ]);
+  const subscriptionStats = { total: subscriptions.length, attention: 0, overdueLabels: [] };
+  for (const sub of subscriptions) {
+    const view = describeSubscription(sub);
+    if (!view.exempt && view.stage !== 'active') {
+      subscriptionStats.attention += 1;
+      subscriptionStats.overdueLabels.push(sub.client_name);
+    }
+  }
   res.render(
     'home',
     viewVars({
       invoiceStats,
       transactionStats,
       clientCount: clients.length,
+      subscriptionStats,
       recentInvoices,
       recentTransactions,
       trend,
@@ -201,20 +213,10 @@ router.post('/invoices/:id/edit', requireAdmin, async (req, res) => {
 // money sent directly. Clears the invoice and logs the income transaction
 // in one step, same as a real Paystack payment would.
 router.post('/invoices/:id/mark-paid', requireAdmin, async (req, res) => {
-  const { note } = req.body;
-  const justPaid = await db.markPaidManually(req.params.id, (note || '').trim());
-
-  if (justPaid) {
-    const invoice = await db.getInvoice(req.params.id);
-    const currency = invoice.currency;
-    sendAdminEmail({
-      subject: `Invoice ${invoice.invoice_number} marked paid`,
-      text:
-        `${invoice.invoice_number} — ${(invoice.amount / 100).toFixed(2)} ${currency} from ${invoice.client_name}\n` +
-        `Marked paid manually${note ? ` (${note.trim()})` : ''}.`,
-    });
+  const invoice = await db.getInvoice(req.params.id);
+  if (invoice) {
+    await recordPayment(invoice, null, { base: baseUrl(req), via: 'manual', note: (req.body.note || '').trim() });
   }
-
   res.redirect('/admin/invoices');
 });
 
