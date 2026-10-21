@@ -13,6 +13,9 @@ const transactionsRouter = require('./routes/transactions');
 const proposeRouter = require('./routes/propose');
 const proposalsRouter = require('./routes/proposals');
 const portalRouter = require('./routes/portal');
+const subscriptionsRouter = require('./routes/subscriptions');
+const licenseRouter = require('./routes/license');
+const cronRouter = require('./routes/cron');
 
 const REQUIRED_ENV = ['PAYSTACK_SECRET_KEY', 'SESSION_SECRET'];
 const missing = REQUIRED_ENV.filter((key) => !process.env[key]);
@@ -63,6 +66,8 @@ app.use(
     keys: [process.env.SESSION_SECRET],
     maxAge: 1000 * 60 * 60 * 8,
     httpOnly: true,
+    // Stops another site making the admin's browser submit a form here.
+    sameSite: 'lax',
     // Always HTTPS in any real deployment (Vercel, Railway, Render all
     // terminate TLS in front of the app); only plain local dev is HTTP.
     secure: process.env.NODE_ENV === 'production',
@@ -93,6 +98,7 @@ app.use(async (req, res, next) => {
 // shortcut into the admin area (that's reached directly at /admin by the one
 // person who already knows it exists).
 app.get('/', (req, res) => res.render('home-public', { businessName: process.env.BUSINESS_NAME || 'Your Business' }));
+app.use('/admin/subscriptions', subscriptionsRouter);
 app.use('/admin/clients', clientsRouter);
 app.use('/admin/transactions', transactionsRouter);
 app.use('/admin/proposals', proposalsRouter);
@@ -100,6 +106,8 @@ app.use('/admin', adminRouter);
 app.use('/pay', payRouter);
 app.use('/propose', proposeRouter);
 app.use('/portal', portalRouter);
+app.use('/license', licenseRouter);
+app.use('/cron', cronRouter);
 
 app.use((req, res) => {
   res.status(404).send('Not found');

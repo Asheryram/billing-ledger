@@ -813,3 +813,21 @@ body::before {
   mask-image: radial-gradient(circle at 50% 0%, #000 0%, transparent 70%);
   pointer-events: none;
 }
+
+/* Subscription stages */
+.stage-active { background: var(--success-bg); color: var(--success); }
+.stage-grace { background: var(--pending-bg); color: var(--pending-text); }
+.stage-restricted { background: rgba(251, 146, 60, 0.16); color: #fb923c; }
+.stage-suspended { background: var(--danger-bg); color: var(--danger-text); }
+.stage-exempt { background: rgba(255, 255, 255, 0.1); color: #d1d5db; }
+.code-block {
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 12px 14px;
+  overflow-x: auto;
+  font-size: 0.8rem;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  word-break: break-all;
+}

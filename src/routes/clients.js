@@ -2,6 +2,10 @@ const express = require('express');
 const router = express.Router();
 const db = require('../db');
 const { requireAdmin } = require('../middleware/auth');
+const subscriptionStore = require('../subscriptionStore');
+const { describe: describeSubscription } = require('../subscriptions');
+const { baseUrl } = require('../baseUrl');
+const { loadPrivateKey, publicKeyBase64 } = require('../licensing/token');
 
 router.use(requireAdmin);
 
@@ -44,7 +48,7 @@ router.post('/:id/edit', async (req, res) => {
       db.listProjectsByClient(req.params.id),
       db.listInvoicesByClient(req.params.id),
     ]);
-    res.status(409).render('client-detail', viewVars({ clientRecord, projects, invoices, error: err.message }));
+    res.status(409).render('client-detail', viewVars({ clientRecord, projects, invoices, subscriptions: [], publicKey: '', error: err.message }));
   }
 });
 
@@ -52,15 +56,27 @@ router.get('/:id', async (req, res) => {
   const clientRecord = await db.getClient(req.params.id);
   if (!clientRecord) return res.status(404).send('Client not found');
 
-  const [projects, invoices] = await Promise.all([
+  const [projects, invoices, subscriptionRows] = await Promise.all([
     db.listProjectsByClient(clientRecord.id),
     db.listInvoicesByClient(clientRecord.id),
+    subscriptionStore.listSubscriptionsByClient(clientRecord.id),
   ]);
+  const subscriptions = subscriptionRows.map((sub) => ({ sub, view: describeSubscription(sub) }));
 
   // Not `client` — EJS's Express integration treats a data key literally
   // named `client` as its own internal compile option, which silently
   // breaks recursive include() in the template.
-  res.render('client-detail', viewVars({ clientRecord, projects, invoices, error: null }));
+  // Each project is an app with its own licence, so each gets its own settings to hand over.
+  const base = baseUrl(req);
+  const privateKey = loadPrivateKey();
+  const publicKey = privateKey ? publicKeyBase64(privateKey) : '';
+  const projectCards = projects.map((project) => ({
+    ...project,
+    licenseUrl: project.app_key ? `${base}/license/${project.app_key}` : null,
+    subscriptions: subscriptions.filter((row) => row.sub.project_id === project.id),
+  }));
+
+  res.render('client-detail', viewVars({ clientRecord, projects: projectCards, invoices, subscriptions, publicKey, error: null }));
 });
 
 router.post('/:id/projects', async (req, res) => {

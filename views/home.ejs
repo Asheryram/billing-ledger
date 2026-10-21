@@ -44,6 +44,21 @@
             <div class="dashboard-card-sub" style="margin-bottom:0">last 14 days, daily net</div>
             <div class="dashboard-card-cta">Open Transactions &rarr;</div>
           </a>
+
+          <a class="dashboard-card" href="/admin/subscriptions">
+            <div class="dashboard-card-label">Subscriptions</div>
+            <% if (subscriptionStats.total === 0) { %>
+              <div class="dashboard-card-stat">None yet</div>
+              <div class="dashboard-card-sub">track who has paid for their app</div>
+            <% } else if (subscriptionStats.attention === 0) { %>
+              <div class="dashboard-card-stat">All paid up</div>
+              <div class="dashboard-card-sub"><%= subscriptionStats.total %> client app<%= subscriptionStats.total === 1 ? '' : 's' %></div>
+            <% } else { %>
+              <div class="dashboard-card-stat" style="color:var(--pending-text)"><%= subscriptionStats.attention %> overdue</div>
+              <div class="dashboard-card-sub"><%= subscriptionStats.overdueLabels.slice(0, 3).join(', ') %><%= subscriptionStats.overdueLabels.length > 3 ? ' and more' : '' %></div>
+            <% } %>
+            <div class="dashboard-card-cta">Open Subscriptions &rarr;</div>
+          </a>
         </div>
 
         <div class="two-col" style="margin-top:20px">

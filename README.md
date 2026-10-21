@@ -129,9 +129,61 @@ Once you're happy with test payments, swap `PAYSTACK_SECRET_KEY` in your
 environment variables for your `sk_live_...` key, redeploy, and real payments
 will start flowing to your actual Paystack balance.
 
+## Subscriptions
+
+Tracks what each client owes for the app you run for them, invoices them on a
+schedule, chases them politely, and tells their app when to limit itself. The
+rules are small enough to read in one sitting (`src/licensing/stage.js`).
+
+### The stages
+
+A subscription is paid through a date. From that date:
+
+| Stage | When | What the client's app does |
+|---|---|---|
+| active | before the due date | everything works; a banner shows in the last 14 days |
+| grace | due date, up to the grace days (default 7) | everything works; the admin sees a Pay now banner |
+| restricted | after grace, up to the suspend days (default 30) | new sales, sign-ups and top-ups pause; payouts, refunds and data export keep working |
+| suspended | after that | the public side shows "temporarily unavailable"; payouts, refunds and data export still work |
+
+Paying brings it back to active at once. Money already owed to the client's own
+users is never held hostage: that is by design, and the contract should say so.
+
+### What runs by itself
+
+Every morning at 06:00 UTC (`vercel.json`) the daily job:
+
+1. asks Paystack about any renewal invoice a client started paying but we never heard back on, so a lost webhook never leaves someone blocked;
+2. finishes any payment that was recorded but not applied;
+3. creates the renewal invoice ahead of time (default 14 days) and emails it;
+4. sends the one reminder that fits today (14, 7, 3 and 1 days before; overdue; last day of grace; restricted; suspended), once per billing period;
+5. moves each subscription to its new stage and writes it to the history;
+6. emails you a short summary when anything happened.
+
+It is safe to run twice, to overlap itself, or to miss a day.
+
+### Setting it up
+
+1. `npm run license:keygen`, and put `LICENSE_PRIVATE_KEY` and `CRON_SECRET` in the environment (`.env` and the host). Keep a copy of the private key somewhere safe.
+2. Deploy. Vercel picks up the schedule from `vercel.json`.
+3. **Subscriptions → New subscription** for each client. For one who has already paid, set *Paid through* to the date their payment runs out.
+4. Open the subscription: it shows the three lines to put in the client app's environment (the licence URL and the public key).
+
+### Day to day
+
+- **Subscriptions** is sorted worst first: overdue, then soonest due. Each row shows when the client's app last checked in; a long silence means the app is down or someone removed the check.
+- **Extra days** (courtesy) and **Exempt / pause / cancel** always ask for a reason, and everything is recorded under *History*.
+- **Run the daily job** lets you rehearse any date as a dry run, which says who would be invoiced, reminded or restricted that day without sending anything. From a terminal: `npm run subscriptions:daily -- --dry --as-of=2026-12-01`.
+- Paying late: inside grace, or early, the period simply continues. After grace the lapsed time is not billed; a fresh period starts the day they pay.
+
+### Safety notes
+
+- The licence is signed with an Ed25519 key. Client apps only hold the public key, so they cannot make themselves a longer subscription. If a client self-hosts the code they could remove the check, so enforcement is only strong where you run the deployment; the contract covers the rest.
+- A client app that cannot reach this one carries on as it was and never blocks because of a network problem.
+- `npm test` runs the rules, the database behaviour and the HTTP endpoints against a throwaway database. It never touches your real data: a test that sets `DB_FILE` always uses that file, whatever `.env` says.
+
 ## Notes on scope
 
-This intentionally does not include: recurring/subscription billing,
-part-payments, multi-currency invoices, PDF invoice generation, or email
+This intentionally does not include: part-payments, multi-currency invoices, PDF invoice generation, or email
 sending (you send the link yourself, however you like). If you need any of
 those later, they're straightforward to add on top of this.

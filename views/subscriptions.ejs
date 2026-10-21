@@ -1,0 +1,239 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Subscriptions — <%= businessName %></title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+  <div class="app-shell">
+    <%- include('partials/sidebar', { active: 'subscriptions' }) %>
+    <main class="app-main">
+      <div class="container">
+        <h1>Subscriptions</h1>
+        <p class="subtitle">Who has paid for their app, who is late, and what happens to them next.</p>
+
+        <% if (msg) { %><p class="notice"><%= msg %></p><% } %>
+        <% if (err) { %><p class="error"><%= err %></p><% } %>
+        <% if (!keyConfigured) { %>
+          <p class="error">Licensing is not switched on yet: <code>LICENSE_PRIVATE_KEY</code> is not set, so client apps cannot be told their status. Run <code>npm run license:keygen</code> and follow the steps it prints.</p>
+        <% } %>
+        <% if (!cronConfigured) { %>
+          <p class="error"><code>CRON_SECRET</code> is not set, so the daily job (invoices, reminders, stage changes) cannot run on its own. You can still run it by hand below.</p>
+        <% } %>
+
+        <div class="card">
+          <div class="stat-row">
+            <div class="stat">
+              <div class="stat-label">Paid up</div>
+              <div class="stat-value"><%= counts.active %></div>
+            </div>
+            <div class="stat">
+              <div class="stat-label">In grace</div>
+              <div class="stat-value"><%= counts.grace %></div>
+            </div>
+            <div class="stat">
+              <div class="stat-label">Restricted</div>
+              <div class="stat-value"><%= counts.restricted %></div>
+            </div>
+            <div class="stat">
+              <div class="stat-label">Suspended</div>
+              <div class="stat-value"><%= counts.suspended %></div>
+            </div>
+            <div class="stat">
+              <div class="stat-label">Per month, expected</div>
+              <div class="stat-value"><%= money(Math.round(monthly)) %> <%= currency %></div>
+            </div>
+          </div>
+        </div>
+
+        <% if (summary) { %>
+          <div class="card">
+            <h2><%= summary.dryRun ? 'Dry run' : 'Run complete' %> <span class="muted" style="font-weight:400;font-size:0.9rem">as of <%= summary.at.slice(0, 10) %></span></h2>
+            <% if (summary.dryRun) { %><p class="muted">Nothing was changed and nothing was sent.</p><% } %>
+            <% const groups = [
+                 ['Payments found by the daily check', summary.reconciled],
+                 ['Payments applied late', summary.applied],
+                 ['Renewal invoices', summary.invoicesCreated],
+                 ['Stage changes', summary.stageChanges],
+                 ['Reminders', summary.notices],
+                 ['Problems', summary.errors],
+               ].filter(g => g[1].length); %>
+            <% if (groups.length === 0) { %>
+              <p class="empty-state">Nothing to do. Everyone is where they should be.</p>
+            <% } else { %>
+              <% groups.forEach(g => { %>
+                <h3><%= g[0] %></h3>
+                <ul>
+                  <% g[1].forEach(line => { %><li><%= line %></li><% }) %>
+                </ul>
+              <% }) %>
+            <% } %>
+          </div>
+        <% } %>
+
+        <div class="card">
+          <h2>All subscriptions</h2>
+          <% if (rows.length === 0) { %>
+            <p class="empty-state">None yet. Add the first one below.</p>
+          <% } else { %>
+            <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Client</th>
+                  <th>Plan</th>
+                  <th>Status</th>
+                  <th>Paid through</th>
+                  <th>Renewal</th>
+                  <th>Last check-in</th>
+                  <th></th>
+                </tr>
+              </thead>
+              <tbody>
+                <% rows.forEach(({ sub, view }) => {
+                     const seen = sub.project_last_seen_at ? Math.floor((Date.now() - new Date(sub.project_last_seen_at).getTime()) / 3600000) : null; %>
+                  <tr>
+                    <td>
+                      <div><%= sub.client_name %></div>
+                      <% if (sub.project_name) { %><div class="muted" style="font-size:0.8rem"><%= sub.project_name %></div><% } %>
+                    </td>
+                    <td><%= sub.plan_name %></td>
+                    <td>
+                      <span class="badge stage-<%= view.stageClass %>"><%= view.exempt ? view.label : view.stage %></span>
+                      <div class="muted" style="font-size:0.8rem;margin-top:3px"><%= view.exempt ? '' : view.label %></div>
+                    </td>
+                    <td><%= sub.paid_through.slice(0, 10) %></td>
+                    <td><%= money(sub.amount) %> <%= sub.currency %> / <%= sub.billing_interval.replace('ly', '') %></td>
+                    <td>
+                      <% if (seen === null) { %>
+                        <span class="muted">never</span>
+                      <% } else if (seen > 72) { %>
+                        <span class="badge badge-pending" title="This app has not asked for its status in over 3 days">
+                          <%= Math.floor(seen / 24) %>d ago
+                        </span>
+                      <% } else { %>
+                        <span class="muted"><%= seen < 1 ? 'just now' : seen + 'h ago' %></span>
+                      <% } %>
+                    </td>
+                    <td><a href="/admin/subscriptions/<%= sub.id %>" class="btn btn-sm btn-secondary">Open</a></td>
+                  </tr>
+                <% }) %>
+              </tbody>
+            </table>
+            </div>
+          <% } %>
+        </div>
+
+        <div class="card">
+          <h2>New subscription</h2>
+          <% if (clients.length === 0) { %>
+            <p class="empty-state">Add a <a href="/admin/clients">client</a> first.</p>
+          <% } else { %>
+            <form method="POST" action="/admin/subscriptions">
+              <label>Client
+                <select name="clientId" required>
+                  <option value="">Choose a client</option>
+                  <% clients.forEach(c => { %>
+                    <option value="<%= c.id %>" <%= c.id === selectedClient ? 'selected' : '' %>><%= c.name %></option>
+                  <% }) %>
+                </select>
+              </label>
+              <label>Project (the app this subscription is for)
+                <select name="projectId" id="project-select">
+                  <option value="">Create a new project</option>
+                  <% projects.forEach(p => { %>
+                    <option value="<%= p.id %>" data-client="<%= p.client_id %>"><%= p.name %></option>
+                  <% }) %>
+                </select>
+              </label>
+              <div id="new-project-fields">
+                <label>New project name
+                  <input type="text" name="newProjectName" placeholder="e.g. JKBK Data Hub">
+                </label>
+                <label>Project link (optional)
+                  <input type="url" name="newProjectLink" placeholder="https://their-app.example.com">
+                </label>
+              </div>
+              <label>Plan name
+                <input type="text" name="planName" value="Data Hub" required>
+              </label>
+              <label>Amount (<%= currency %>)
+                <input type="number" name="amount" step="0.01" min="0.01" required>
+              </label>
+              <label>Renews
+                <select name="interval">
+                  <% intervals.forEach(i => { %>
+                    <option value="<%= i %>"><%= i %></option>
+                  <% }) %>
+                </select>
+              </label>
+              <label>Paid through (the date their current payment runs out)
+                <input type="date" name="paidThrough" value="<%= today %>" required>
+              </label>
+              <label>Grace days (everything keeps working)
+                <input type="number" name="graceDays" value="7" min="0" max="90" required>
+              </label>
+              <label>Suspend after (days past due)
+                <input type="number" name="suspendAfterDays" value="30" min="0" max="365" required>
+              </label>
+              <label>Invoice this many days before it renews
+                <input type="number" name="invoiceLeadDays" value="14" min="0" max="60" required>
+              </label>
+              <label style="flex-direction:row;align-items:center;gap:8px">
+                <input type="checkbox" name="autoInvoice" checked style="width:auto">
+                Create renewal invoices automatically
+              </label>
+              <label>Note (optional)
+                <input type="text" name="note" placeholder="e.g. pays by mobile money, contact is Ama">
+              </label>
+              <button type="submit">Create subscription</button>
+            </form>
+          <% } %>
+        </div>
+
+        <script>
+          // Only the chosen client's projects are offered, and the "new project" fields
+          // show only when no existing project is picked.
+          (function () {
+            var client = document.querySelector('select[name=clientId]');
+            var project = document.getElementById('project-select');
+            var fields = document.getElementById('new-project-fields');
+            if (!client || !project || !fields) return;
+            function sync() {
+              var chosen = client.value;
+              Array.prototype.forEach.call(project.options, function (option) {
+                if (!option.value) return;
+                var show = option.getAttribute('data-client') === chosen;
+                option.hidden = !show;
+                option.disabled = !show;
+                if (!show && option.selected) project.value = '';
+              });
+              fields.style.display = project.value ? 'none' : '';
+            }
+            client.addEventListener('change', sync);
+            project.addEventListener('change', sync);
+            sync();
+          })();
+        </script>
+
+        <div class="card">
+          <h2>Run the daily job</h2>
+          <p class="muted">It runs on its own every morning. Use this to check it, or to rehearse a date: pick a date and tick dry run to see who would be invoiced, reminded or restricted on that day without anything being sent.</p>
+          <form method="POST" action="/admin/subscriptions/run">
+            <label>Pretend today is (dry run only, optional)
+              <input type="date" name="asOf">
+            </label>
+            <label style="flex-direction:row;align-items:center;gap:8px">
+              <input type="checkbox" name="dry" style="width:auto">
+              Dry run: show what would happen, change nothing
+            </label>
+            <button type="submit" class="btn-secondary">Run now</button>
+          </form>
+        </div>
+      </div>
+    </main>
+  </div>
+</body>
+</html>

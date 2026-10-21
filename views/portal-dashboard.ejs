@@ -17,6 +17,34 @@
 
     <h1>Welcome, <%= clientRecord.name %></h1>
 
+    <% if (subscriptions.length) { %>
+      <div class="card">
+        <h2>Your subscription</h2>
+        <% subscriptions.forEach(({ sub, view }) => { %>
+          <div class="project-row">
+            <div class="project-row-head">
+              <div class="project-row-title"><%= sub.plan_name %></div>
+              <div class="project-row-meta">
+                <span class="badge stage-<%= view.stageClass %>"><%= view.exempt ? view.label : view.stage %></span>
+              </div>
+            </div>
+            <p class="muted" style="margin:8px 0 0">
+              <% if (view.exempt) { %>
+                Nothing to pay at the moment.
+              <% } else if (view.stage === 'active') { %>
+                Paid through <%= sub.paid_through.slice(0, 10) %>. Renews at <%= money(sub.amount) %> <%= sub.currency %>.
+              <% } else { %>
+                Payment was due on <%= view.dueAt.slice(0, 10) %>. <%= view.label %>.
+              <% } %>
+              <% if (sub.open_invoice_id) { %>
+                <a href="/pay/<%= sub.open_invoice_id %>" class="btn btn-sm" style="margin-left:8px">Pay now</a>
+              <% } %>
+            </p>
+          </div>
+        <% }) %>
+      </div>
+    <% } %>
+
     <div class="card">
       <h2>Your projects</h2>
       <% if (projects.length === 0) { %>

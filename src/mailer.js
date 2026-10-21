@@ -13,16 +13,20 @@ function getTransport() {
 
 // Never throws — a notification failing to send should never break the
 // request that triggered it (a login, a payment, a client sign-in).
+//
+// Returns true only when the message was actually handed to the mail server,
+// so a caller that must not lose a message (the reminder job) can tell sent
+// from skipped. Callers that don't care can ignore the result.
 async function sendEmail({ to, subject, text }) {
   if (!to) {
     console.log(`[email skipped: no recipient] ${subject}`);
-    return;
+    return false;
   }
 
   const transport = getTransport();
   if (!transport) {
     console.log(`[email skipped: SMTP not configured]\nTo: ${to}\nSubject: ${subject}\n\n${text}`);
-    return;
+    return false;
   }
 
   try {
@@ -32,8 +36,10 @@ async function sendEmail({ to, subject, text }) {
       subject,
       text,
     });
+    return true;
   } catch (err) {
     console.error('Failed to send email:', err.message);
+    return false;
   }
 }
 

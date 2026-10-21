@@ -70,6 +70,9 @@ router.post('/logout', (req, res) => {
   res.redirect('/portal/login');
 });
 
+const subscriptionStore = require('../subscriptionStore');
+const { describe: describeSubscription } = require('../subscriptions');
+
 router.get('/', requireClient, async (req, res) => {
   const clientRecord = await db.getClient(req.session.clientId);
   if (!clientRecord) {
@@ -77,12 +80,15 @@ router.get('/', requireClient, async (req, res) => {
     return res.redirect('/portal/login');
   }
 
-  const [projects, invoices] = await Promise.all([
+  const [projects, invoices, subscriptionRows] = await Promise.all([
     db.listProjectsByClient(clientRecord.id),
     db.listInvoicesByClient(clientRecord.id),
+    subscriptionStore.listSubscriptionsByClient(clientRecord.id),
   ]);
+  const subscriptions = subscriptionRows.map((sub) => ({ sub, view: describeSubscription(sub) }));
 
   res.render('portal-dashboard', {
+    subscriptions,
     businessName: businessName(),
     clientRecord,
     projects,

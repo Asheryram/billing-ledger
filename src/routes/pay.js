@@ -4,7 +4,7 @@ const router = express.Router();
 const db = require('../db');
 const paystack = require('../paystack');
 const { baseUrl } = require('../baseUrl');
-const { sendAdminEmail } = require('../mailer');
+const { recordPayment } = require('../subscriptions');
 
 function businessName() {
   return process.env.BUSINESS_NAME || 'Your Business';
@@ -59,14 +59,8 @@ router.get('/:id/callback', async (req, res) => {
   try {
     if (reference) {
       const data = await paystack.verifyTransaction(reference);
-      if (data.status === 'success' && data.amount === invoice.amount) {
-        const justPaid = await db.markPaid(invoice.id, reference);
-        if (justPaid) {
-          sendAdminEmail({
-            subject: `Invoice ${invoice.invoice_number} paid`,
-            text: `${invoice.invoice_number} — ${(invoice.amount / 100).toFixed(2)} ${invoice.currency} from ${invoice.client_name}, paid via Paystack.`,
-          });
-        }
+      if (data.status === 'success' && data.amount === invoice.amount && (!data.currency || data.currency === invoice.currency)) {
+        await recordPayment(invoice, reference, { base: baseUrl(req), via: 'paystack', paidAt: data.paid_at });
       }
     }
   } catch (err) {

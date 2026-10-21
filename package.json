@@ -8,7 +8,13 @@
   },
   "scripts": {
     "start": "node src/server.js",
-    "dev": "node --watch src/server.js"
+    "dev": "node --watch src/server.js",
+    "test": "node --test \"test/*.test.js\"",
+    "license:keygen": "node scripts/keygen.js",
+    "subscriptions:daily": "node scripts/run-daily.js",
+    "dev:local": "node scripts/dev-local.js",
+    "dev:local:paystack": "node scripts/dev-local.js --paystack-test",
+    "dev:local:paystack-live": "node scripts/dev-local.js --paystack-live"
   },
   "dependencies": {
     "@libsql/client": "^0.18.0",
