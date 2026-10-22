@@ -44,7 +44,8 @@ router.post('/paystack', express.raw({ type: '*/*' }), async (req, res) => {
 
     // The invoice's balance, which is its full amount unless part of it was already paid.
     const owed = db.invoiceBalance(invoice);
-    if (invoice.status === 'paid') return res.sendStatus(200); // already settled; nothing to do
+    // Already settled (paid, or paid and since refunded): a repeat of an old event.
+    if (invoice.status === 'paid' || invoice.status === 'refunded') return res.sendStatus(200);
     if (amount !== owed || (currency && currency !== invoice.currency)) {
       // Real money, wrong amount. Never guess; tell a human.
       await sendAdminEmail({

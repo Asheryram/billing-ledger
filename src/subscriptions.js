@@ -19,7 +19,7 @@ const {
   isBlockingOneTime,
   oneTimeAsSubscription,
 } = require('./licensing/stage');
-const { addInterval, addDays, isoDate, toDate } = require('./licensing/time');
+const { INTERVALS, addInterval, addDays, addMonths, isoDate, toDate } = require('./licensing/time');
 
 const money = (amount) => (amount / 100).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const businessName = () => process.env.BUSINESS_NAME || 'Your Business';
@@ -27,6 +27,7 @@ const businessName = () => process.env.BUSINESS_NAME || 'Your Business';
 function realDeps(overrides = {}) {
   return {
     verifyTransaction: paystack.verifyTransaction,
+    refundTransaction: paystack.refundTransaction,
     sendEmail: mailer.sendEmail,
     sendAdminEmail: mailer.sendAdminEmail,
     ...overrides,
@@ -150,6 +151,11 @@ async function ensureRenewalInvoice(sub, { now = new Date(), base, deps, dryRun 
   const periodEnd = addInterval(periodStart, sub.billing_interval);
   if (dryRun) return { dryRun: true, periodStart, periodEnd };
 
+  // A standing discount comes off every renewal; the subscription's own price is unchanged.
+  const discount = Math.min(100, Math.max(0, Number(sub.discount_percent) || 0));
+  const amount = Math.round(sub.amount * (1 - discount / 100));
+  if (amount <= 0) return null; // a 100% discount: nothing to bill
+
   let invoice;
   try {
     invoice = await db.createInvoice({
@@ -157,8 +163,8 @@ async function ensureRenewalInvoice(sub, { now = new Date(), base, deps, dryRun 
       projectId: sub.project_id,
       clientName: sub.client_name,
       clientEmail: sub.client_email,
-      description: `${sub.plan_name} subscription, ${isoDate(periodStart)} to ${isoDate(periodEnd)}`,
-      amount: sub.amount,
+      description: `${sub.plan_name} subscription, ${isoDate(periodStart)} to ${isoDate(periodEnd)}${discount ? ` (${discount}% discount)` : ''}`,
+      amount,
       currency: sub.currency,
       subscriptionId: sub.id,
       periodStart: periodStart.toISOString(),
@@ -171,10 +177,192 @@ async function ensureRenewalInvoice(sub, { now = new Date(), base, deps, dryRun 
   }
 
   await store.addEvent(sub.id, 'invoice_created', `${invoice.invoice_number}, ${money(invoice.amount)} ${invoice.currency}`);
+  // Any account credit the client has pays this first; if it covers it all, there is
+  // nothing to email about but the receipt.
+  const credited = await applyAccountCredit(invoice, { base, deps: d, now });
+  if (credited.paid) return invoice;
   const info = computeStage(sub, now);
-  const email = noticeEmail('invoice', { sub, info, invoice, base });
+  const email = noticeEmail('invoice', { sub, info, invoice: await db.getInvoice(invoice.id), base });
   await d.sendEmail({ to: sub.client_email, ...email });
   return invoice;
+}
+
+// Bills several periods of a subscription in one invoice, with an optional discount for
+// paying ahead. Paid on time, the subscription moves on by all of them; paid late, it
+// still buys all of them, from the day it is paid.
+async function createMultiPeriodInvoice(sub, periods, { discountPercent = 0, base, deps, now = new Date() } = {}) {
+  const d = realDeps(deps);
+  const count = Number(periods);
+  if (!Number.isInteger(count) || count < 2 || count > 24) return { ok: false, reason: 'Choose between 2 and 24 periods.' };
+  const discount = Number(discountPercent) || 0;
+  if (discount < 0 || discount > 50) return { ok: false, reason: 'The discount must be between 0 and 50 percent.' };
+  if (sub.open_invoice_id) return { ok: false, reason: 'There is already an unpaid invoice for this subscription.' };
+
+  const months = (INTERVALS[sub.billing_interval] || 1) * count;
+  const periodStart = toDate(sub.paid_through);
+  const periodEnd = addMonths(periodStart, months);
+  const amount = Math.round(sub.amount * count * (1 - discount / 100));
+  let invoice;
+  try {
+    invoice = await db.createInvoice({
+      clientId: sub.client_id,
+      projectId: sub.project_id,
+      clientName: sub.client_name,
+      clientEmail: sub.client_email,
+      description: `${sub.plan_name} subscription, ${count} periods, ${isoDate(periodStart)} to ${isoDate(periodEnd)}${discount ? ` (${discount}% off)` : ''}`,
+      amount,
+      currency: sub.currency,
+      subscriptionId: sub.id,
+      periodStart: periodStart.toISOString(),
+      periodEnd: periodEnd.toISOString(),
+      dueDate: periodStart.toISOString(),
+      periodMonths: months,
+    });
+  } catch (err) {
+    if (/UNIQUE/i.test(err.message)) return { ok: false, reason: 'That period has already been invoiced.' };
+    throw err;
+  }
+  await store.addEvent(sub.id, 'invoice_created', `${invoice.invoice_number}, ${count} periods, ${money(amount)} ${invoice.currency}`);
+  const credited = await applyAccountCredit(invoice, { base, deps: d, now });
+  if (!credited.paid) {
+    const info = computeStage(sub, now);
+    await d.sendEmail({ to: sub.client_email, ...noticeEmail('invoice', { sub, info, invoice: await db.getInvoice(invoice.id), base }) });
+  }
+  return { ok: true, invoice };
+}
+
+// ---------------------------------------------------------------- account credit
+
+// Pays what it can of an invoice from the client's account credit. Settles it outright
+// when the credit covers it all. Never counted as income: the money was counted when it
+// first arrived, and a credit note was never income to begin with.
+async function applyAccountCredit(invoice, { base, deps, now = new Date() } = {}) {
+  const d = realDeps(deps);
+  if (!invoice.client_id || invoice.status !== 'pending') return { used: 0, paid: false };
+  const available = await db.creditBalance(invoice.client_id, invoice.currency);
+  const owed = balanceOf(invoice);
+  const use = Math.min(available, owed);
+  if (use <= 0) return { used: 0, paid: false };
+
+  const used = await db.drawCreditOntoInvoice(invoice, use, now);
+  if (!used) return { used: 0, paid: false };
+  const updated = await db.getInvoice(invoice.id);
+  if (updated.subscription_id) {
+    await store.addEvent(updated.subscription_id, 'credit_used', `${money(used)} ${updated.currency} of account credit on ${updated.invoice_number}`);
+  }
+  if (balanceOf(updated) === 0) {
+    await recordPayment(updated, `CREDIT-${Date.now()}`, { base, via: 'credit', paidAt: now, deps: d });
+    return { used, paid: true };
+  }
+  return { used, paid: false };
+}
+
+// Credit given to a client (a goodwill credit note, a correction). It pays their open
+// invoices oldest first, then waits for the next one.
+async function addCreditNote(clientRecord, amount, reason, { currency, base, deps, now = new Date() } = {}) {
+  const d = realDeps(deps);
+  const why = (reason || '').trim();
+  if (!(amount > 0)) return { ok: false, reason: 'Enter an amount above zero.' };
+  if (why.length < 3) return { ok: false, reason: 'Write a short reason.' };
+  const cur = currency || process.env.DEFAULT_CURRENCY || 'GHS';
+  await db.addCredit({ clientId: clientRecord.id, amount, currency: cur, kind: 'credit_note', note: why, at: now });
+  const open = (await db.listInvoicesByClient(clientRecord.id))
+    .filter((invoice) => invoice.status === 'pending' && invoice.currency === cur)
+    .sort((a, b) => String(a.created_at).localeCompare(String(b.created_at)));
+  for (const invoice of open) {
+    if ((await db.creditBalance(clientRecord.id, cur)) <= 0) break;
+    await applyAccountCredit(invoice, { base, deps: d, now });
+  }
+  await d.sendEmail({
+    to: clientRecord.email,
+    subject: 'Credit added to your account',
+    text: `Hello ${clientRecord.name},\n\nWe have added ${money(amount)} ${cur} of credit to your account (${why}). It is used automatically on your invoices. Your credit balance is now ${money(await db.creditBalance(clientRecord.id, cur))} ${cur}.\n\n${businessName()}`,
+  });
+  return { ok: true, balance: await db.creditBalance(clientRecord.id, cur) };
+}
+
+// Money that arrived for an invoice, of whatever size: less than owed is a part payment,
+// exactly owed settles it, more settles it and keeps the rest as account credit.
+async function settleIncoming(invoice, received, reference, { via = 'paystack', note, paidAt, base, deps } = {}) {
+  const d = realDeps(deps);
+  const owed = balanceOf(invoice);
+  if (!(received > 0)) return { ok: false };
+  if (received < owed) {
+    const added = await db.addPartPayment(invoice.id, received, note || (via === 'manual' ? null : 'paid via Paystack'), paidAt || new Date(), via === 'manual' ? null : reference);
+    if (!added) return { ok: false };
+    const updated = await db.getInvoice(invoice.id);
+    const left = balanceOf(updated);
+    if (updated.subscription_id) {
+      await store.addEvent(updated.subscription_id, 'part_paid', `${updated.invoice_number}, ${money(received)} ${updated.currency}, ${money(left)} still owed`);
+    }
+    await d.sendEmail(receiptEmail(updated, { received, balance: left, base }));
+    await d.sendAdminEmail({
+      subject: `Part payment on ${updated.invoice_number}`,
+      text: `${updated.invoice_number}: ${money(received)} ${updated.currency} from ${updated.client_name}${note ? ` (${note})` : ''}. ${money(left)} ${updated.currency} still owed.`,
+    });
+    return { ok: true, full: false, balance: left };
+  }
+  const result = await recordPayment(invoice, reference, { base, via, note, paidAt, deps: d });
+  if (result.justPaid && received > owed && invoice.client_id) {
+    const extra = received - owed;
+    await db.logOverpayment(invoice, extra, paidAt || new Date());
+    await d.sendEmail({
+      to: invoice.client_email,
+      subject: `Extra payment kept as credit`,
+      text: `Hello ${invoice.client_name},\n\nYou paid ${money(extra)} ${invoice.currency} more than ${invoice.invoice_number} needed. We have kept it as credit on your account, and it will be used automatically on your next invoice.\n\n${businessName()}`,
+    });
+  }
+  return { ok: result.justPaid, full: true, ...result };
+}
+
+// ---------------------------------------------------------------- refunds
+
+// Gives money back on a paid invoice, optionally through Paystack. A full refund of a
+// renewal takes back the time that payment bought; a partial one is only money.
+async function refundInvoice(invoice, amount, reason, { throughPaystack = false, base, deps, now = new Date() } = {}) {
+  const d = realDeps(deps);
+  const why = (reason || '').trim();
+  if (why.length < 3) return { ok: false, reason: 'Write a short reason for the refund.' };
+  if (invoice.status !== 'paid' || invoice.waived_reason) return { ok: false, reason: 'Only a paid invoice can be refunded.' };
+  const refundable = invoice.amount - (Number(invoice.refunded_amount) || 0);
+  if (!(amount > 0) || amount > refundable) return { ok: false, reason: `You can refund up to ${money(refundable)} ${invoice.currency}.` };
+
+  if (throughPaystack) {
+    const reference = invoice.paystack_reference;
+    if (!reference || /^(MANUAL|PART|CREDIT|WAIVED)-/.test(reference)) {
+      return { ok: false, reason: 'This invoice was not paid through Paystack. Refund it by hand, then record it here without Paystack.' };
+    }
+    try {
+      await d.refundTransaction(reference, amount);
+    } catch (err) {
+      return { ok: false, reason: `Paystack refused the refund: ${err.message}` };
+    }
+  }
+
+  const done = await db.addRefund(invoice.id, amount, why, now);
+  if (!done) return { ok: false, reason: 'That invoice changed in the meantime. Reload and try again.' };
+  const updated = await db.getInvoice(invoice.id);
+  let rolledBack = null;
+  if (updated.status === 'refunded' && updated.subscription_id) {
+    rolledBack = await store.rollBackPayment(updated.id);
+    if (rolledBack) {
+      const after = computeStage(rolledBack.subscription, now).stage;
+      await store.addEvent(updated.subscription_id, 'refunded', `${updated.invoice_number} refunded (${why}), now paid through ${isoDate(rolledBack.subscription.paid_through)}`);
+      await store.updateSubscription(updated.subscription_id, { last_stage: after });
+    }
+  } else if (updated.subscription_id) {
+    await store.addEvent(updated.subscription_id, 'refunded', `${money(amount)} ${updated.currency} of ${updated.invoice_number} refunded (${why})`);
+  }
+  await d.sendEmail({
+    to: updated.client_email,
+    subject: `Refund for ${updated.invoice_number}`,
+    text: `Hello ${updated.client_name},\n\nWe have refunded ${money(amount)} ${updated.currency} for ${updated.invoice_number} (${why}).${throughPaystack ? ' It goes back to the card or account you paid with, which can take a few working days.' : ''}\n\n${businessName()}`,
+  });
+  await d.sendAdminEmail({
+    subject: `Refund on ${updated.invoice_number}`,
+    text: `${money(amount)} ${updated.currency} refunded on ${updated.invoice_number} for ${updated.client_name}${throughPaystack ? ' through Paystack' : ' (recorded by hand)'}: ${why}.${rolledBack ? ` The subscription is now paid through ${isoDate(rolledBack.subscription.paid_through)}.` : ''}`,
+  });
+  return { ok: true, invoice: updated, rolledBack };
 }
 
 // ---------------------------------------------------------------- payments
@@ -203,7 +391,11 @@ async function recordPayment(invoice, reference, { base, via = 'paystack', note,
   }
   if (!justPaid) return { justPaid: false, applied: null };
 
-  const how = manual ? `marked paid manually${note ? ` (${note})` : ''}` : `paid via Paystack${via === 'reconcile' ? ' (found by the daily check)' : ''}`;
+  const how = manual
+    ? `marked paid manually${note ? ` (${note})` : ''}`
+    : via === 'credit'
+      ? 'paid from account credit'
+      : `paid via Paystack${via === 'reconcile' ? ' (found by the daily check)' : ''}`;
   await d.sendAdminEmail({
     subject: `Invoice ${invoice.invoice_number} paid`,
     text: `${invoice.invoice_number}: ${money(invoice.amount)} ${invoice.currency} from ${invoice.client_name}, ${how}.`,
@@ -228,8 +420,9 @@ async function recordPartPayment(invoice, amount, { base, note, paidAt, deps } =
   if (!(amount > 0)) return { ok: false, reason: 'Enter an amount above zero.' };
   if (invoice.status !== 'pending') return { ok: false, reason: 'Only an unpaid invoice can take a payment.' };
   if (amount >= balance) {
-    const result = await recordPayment(invoice, null, { base, via: 'manual', note, paidAt, deps: d });
-    return { ok: true, full: true, ...result };
+    // The whole balance, or more: settled, and anything extra kept as account credit.
+    const result = await settleIncoming(invoice, amount, null, { via: 'manual', note, paidAt, base, deps: d });
+    return { ...result, ok: true, full: true };
   }
 
   const added = await db.addPartPayment(invoice.id, amount, note, paidAt || new Date());
@@ -459,6 +652,11 @@ module.exports = {
   recordPayment,
   recordPartPayment,
   waiveInvoice,
+  settleIncoming,
+  applyAccountCredit,
+  addCreditNote,
+  createMultiPeriodInvoice,
+  refundInvoice,
   finishSubscriptionPayment,
   runDaily,
   licensePayload,

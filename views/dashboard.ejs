@@ -96,6 +96,7 @@
               <a href="/admin/invoices?status=pending<%= qSuffix %>" class="<%= status === 'pending' ? 'active' : '' %>">Pending</a>
               <a href="/admin/invoices?status=paid<%= qSuffix %>" class="<%= status === 'paid' ? 'active' : '' %>">Paid</a>
               <a href="/admin/invoices?status=canceled<%= qSuffix %>" class="<%= status === 'canceled' ? 'active' : '' %>">Canceled</a>
+              <a href="/admin/invoices?status=refunded<%= qSuffix %>" class="<%= status === 'refunded' ? 'active' : '' %>">Refunded</a>
             </div>
             <form method="GET" action="/admin/invoices" class="search-form">
               <% if (status) { %><input type="hidden" name="status" value="<%= status %>"><% } %>
@@ -147,9 +148,14 @@
                       <% if (inv.status === 'pending' && Number(inv.amount_paid) > 0) { %>
                         <div class="muted" style="font-size:0.8rem"><%= money(inv.amount_paid) %> paid, <%= money(inv.amount - inv.amount_paid) %> still owed</div>
                       <% } %>
+                      <% if (Number(inv.refunded_amount) > 0) { %>
+                        <div class="muted" style="font-size:0.8rem"><%= money(inv.refunded_amount) %> refunded</div>
+                      <% } %>
                     </td>
                     <td>
-                      <% if (inv.status === 'paid' && inv.waived_reason) { %>
+                      <% if (inv.status === 'refunded') { %>
+                        <span class="badge badge-canceled">Refunded</span>
+                      <% } else if (inv.status === 'paid' && inv.waived_reason) { %>
                         <span class="badge badge-canceled">Waived</span>
                       <% } else if (inv.status === 'paid') { %>
                         <span class="badge badge-paid">Paid</span>
@@ -224,6 +230,31 @@
                                 <input type="number" name="amount" min="1" step="0.01" value="<%= (inv.amount / 100).toFixed(2) %>" required>
                               </label>
                               <button type="submit" class="btn-sm">Save changes</button>
+                            </form>
+                          </div>
+                        </details>
+                      <% } else if (inv.status === 'paid' && !inv.waived_reason && Number(inv.refunded_amount || 0) < inv.amount) { %>
+                        <% const viaPaystack = inv.paystack_reference && !/^(MANUAL|PART|CREDIT|WAIVED)-/.test(inv.paystack_reference); %>
+                        <details class="edit-project" style="display:inline-block">
+                          <summary>Refund</summary>
+                          <div class="edit-form">
+                            <p class="muted" style="margin-top:0;font-size:0.82rem">Up to <%= money(inv.amount - (Number(inv.refunded_amount) || 0)) %> <%= inv.currency %>. A full refund of a renewal takes back the time it paid for.</p>
+                            <form method="POST" action="/admin/invoices/<%= inv.id %>/refund" onsubmit="return confirm('Refund this amount? This can\'t be undone.')">
+                              <label>Amount (<%= inv.currency %>)
+                                <input type="number" name="amount" min="0.01" step="0.01" value="<%= ((inv.amount - (Number(inv.refunded_amount) || 0)) / 100).toFixed(2) %>" required>
+                              </label>
+                              <label>Reason
+                                <input type="text" name="reason" required placeholder="e.g. Charged twice">
+                              </label>
+                              <% if (viaPaystack) { %>
+                                <label style="display:flex;gap:8px;align-items:center">
+                                  <input type="checkbox" name="throughPaystack" value="1" checked style="width:auto">
+                                  Send the money back through Paystack
+                                </label>
+                              <% } else { %>
+                                <p class="muted" style="font-size:0.82rem">Paid outside Paystack: give the money back yourself, then record it here.</p>
+                              <% } %>
+                              <button type="submit" class="btn-danger btn-sm">Refund</button>
                             </form>
                           </div>
                         </details>

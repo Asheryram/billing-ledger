@@ -288,6 +288,29 @@ router.post('/:id/paid-through', async (req, res) => {
   back(res, sub.id, { msg: `Paid through ${isoDate(date)}.` });
 });
 
+router.post('/:id/upfront', async (req, res) => {
+  const sub = await store.getSubscription(req.params.id);
+  if (!sub) return res.status(404).send('Subscription not found');
+  const result = await service.createMultiPeriodInvoice(sub, whole(req.body.periods, 2, 24), {
+    discountPercent: whole(req.body.discount || '0', 0, 50) ?? -1,
+    base: baseUrl(req),
+  });
+  if (!result.ok) return back(res, sub.id, { err: result.reason });
+  back(res, sub.id, { msg: `Invoice ${result.invoice.invoice_number} created and emailed to the client.` });
+});
+
+router.post('/:id/discount', async (req, res) => {
+  const sub = await store.getSubscription(req.params.id);
+  if (!sub) return res.status(404).send('Subscription not found');
+  const percent = whole(req.body.percent, 0, 100);
+  const reason = (req.body.reason || '').trim();
+  if (percent === null) return back(res, sub.id, { err: 'The discount must be a whole number from 0 to 100.' });
+  if (reason.length < 3) return back(res, sub.id, { err: 'Write a short reason, so you remember why.' });
+  await store.updateSubscription(sub.id, { discount_percent: percent });
+  await store.addEvent(sub.id, 'discount', `${Number(sub.discount_percent) || 0}% to ${percent}%. ${reason}`);
+  back(res, sub.id, { msg: percent ? `${percent}% comes off every renewal from the next invoice.` : 'Discount removed.' });
+});
+
 router.post('/:id/renewal-invoice', async (req, res) => {
   const sub = await store.getSubscription(req.params.id);
   if (!sub) return res.status(404).send('Subscription not found');

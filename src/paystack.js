@@ -35,10 +35,22 @@ async function verifyTransaction(reference) {
   return data.data; // { status, amount, reference, ... }
 }
 
+// Gives money back on a successful transaction (all of it, or part, in the smallest unit).
+async function refundTransaction(reference, amount) {
+  const res = await fetch(`${API_BASE}/refund`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${secretKey()}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ transaction: reference, amount }),
+  });
+  const data = await res.json();
+  if (!res.ok || !data.status) throw new Error(data.message || 'Failed to refund Paystack transaction');
+  return data.data;
+}
+
 function verifyWebhookSignature(rawBody, signature) {
   if (!signature) return false;
   const hash = crypto.createHmac('sha512', secretKey()).update(rawBody).digest('hex');
   return hash === signature;
 }
 
-module.exports = { initializeTransaction, verifyTransaction, verifyWebhookSignature };
+module.exports = { initializeTransaction, verifyTransaction, refundTransaction, verifyWebhookSignature };

@@ -3,7 +3,7 @@ const router = express.Router();
 const db = require('../db');
 const { requireAdmin } = require('../middleware/auth');
 const subscriptionStore = require('../subscriptionStore');
-const { describe: describeSubscription } = require('../subscriptions');
+const { describe: describeSubscription, addCreditNote } = require('../subscriptions');
 const { baseUrl } = require('../baseUrl');
 const { loadPrivateKey, publicKeyBase64 } = require('../licensing/token');
 
@@ -48,7 +48,10 @@ router.post('/:id/edit', async (req, res) => {
       db.listProjectsByClient(req.params.id),
       db.listInvoicesByClient(req.params.id),
     ]);
-    res.status(409).render('client-detail', viewVars({ clientRecord, projects, invoices, subscriptions: [], publicKey: '', error: err.message }));
+    res.status(409).render(
+      'client-detail',
+      viewVars({ clientRecord, projects, invoices, subscriptions: [], publicKey: '', creditBalance: 0, creditEntries: [], error: err.message })
+    );
   }
 });
 
@@ -76,7 +79,25 @@ router.get('/:id', async (req, res) => {
     subscriptions: subscriptions.filter((row) => row.sub.project_id === project.id),
   }));
 
-  res.render('client-detail', viewVars({ clientRecord, projects: projectCards, invoices, subscriptions, publicKey, error: null }));
+  const currency = process.env.DEFAULT_CURRENCY || 'GHS';
+  const [creditBalance, creditEntries] = await Promise.all([db.creditBalance(clientRecord.id, currency), db.listCreditEntries(clientRecord.id)]);
+  const error = typeof req.query.err === 'string' ? req.query.err.slice(0, 200) : null;
+
+  res.render(
+    'client-detail',
+    viewVars({ clientRecord, projects: projectCards, invoices, subscriptions, publicKey, creditBalance, creditEntries, error })
+  );
+});
+
+// Credit for the client (goodwill, a correction). Pays their open invoices first, oldest
+// first, then waits for the next one.
+router.post('/:id/credit', async (req, res) => {
+  const clientRecord = await db.getClient(req.params.id);
+  if (!clientRecord) return res.status(404).send('Client not found');
+  const amount = Math.round(parseFloat(req.body.amount) * 100);
+  const result = await addCreditNote(clientRecord, amount, req.body.reason, { base: baseUrl(req) });
+  if (!result.ok) return res.redirect(`/admin/clients/${clientRecord.id}?err=${encodeURIComponent(result.reason)}`);
+  res.redirect(`/admin/clients/${clientRecord.id}`);
 });
 
 router.post('/:id/projects', async (req, res) => {

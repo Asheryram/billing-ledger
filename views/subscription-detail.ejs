@@ -105,6 +105,40 @@ LICENSE_PUBLIC_KEY=<%= publicKey %></pre>
           </details>
 
           <details class="edit-project">
+            <summary>Bill several periods upfront</summary>
+            <div class="edit-form">
+              <p class="muted">One invoice for several periods, from the current paid through date, with an optional discount for paying ahead. Paid, it moves the subscription on by all of them.</p>
+              <form method="POST" action="/admin/subscriptions/<%= sub.id %>/upfront">
+                <label>Periods
+                  <input type="number" name="periods" min="2" max="24" value="6" required>
+                </label>
+                <label>Discount (%)
+                  <input type="number" name="discount" min="0" max="50" value="0">
+                </label>
+                <button type="submit" class="btn-sm" <%= sub.open_invoice_id ? 'disabled' : '' %>>
+                  <%= sub.open_invoice_id ? 'There is already an unpaid invoice' : 'Create and email the invoice' %>
+                </button>
+              </form>
+            </div>
+          </details>
+
+          <details class="edit-project">
+            <summary>Standing discount<%= Number(sub.discount_percent) ? ` (now ${sub.discount_percent}%)` : '' %></summary>
+            <div class="edit-form">
+              <p class="muted">Comes off every renewal invoice from the next one. The plan's price stays as it is. 0 removes it.</p>
+              <form method="POST" action="/admin/subscriptions/<%= sub.id %>/discount">
+                <label>Discount (%)
+                  <input type="number" name="percent" min="0" max="100" value="<%= Number(sub.discount_percent) || 0 %>" required>
+                </label>
+                <label>Reason
+                  <input type="text" name="reason" required placeholder="e.g. Non-profit rate">
+                </label>
+                <button type="submit" class="btn-sm">Save discount</button>
+              </form>
+            </div>
+          </details>
+
+          <details class="edit-project">
             <summary>Give extra days (courtesy)</summary>
             <div class="edit-form">
               <p class="muted">Counted from today if they are already overdue. It is recorded with your reason.</p>

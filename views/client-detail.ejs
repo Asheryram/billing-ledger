@@ -35,8 +35,9 @@
           </div>
         </details>
 
-        <% const totalPaid = invoices.filter(i => i.status === 'paid').reduce((s, i) => s + i.amount, 0);
-           const totalOutstanding = invoices.filter(i => i.status === 'pending').reduce((s, i) => s + i.amount, 0); %>
+        <% const totalPaid = invoices.filter(i => (i.status === 'paid' || i.status === 'refunded') && !i.waived_reason).reduce((s, i) => s + i.amount - (Number(i.refunded_amount) || 0), 0)
+             + invoices.filter(i => i.status === 'pending').reduce((s, i) => s + (Number(i.amount_paid) || 0), 0);
+           const totalOutstanding = invoices.filter(i => i.status === 'pending').reduce((s, i) => s + i.amount - (Number(i.amount_paid) || 0), 0); %>
         <div class="card">
           <div class="stat-row">
             <div class="stat">
@@ -51,7 +52,47 @@
               <div class="stat-label">Projects</div>
               <div class="stat-value"><%= projects.length %></div>
             </div>
+            <div class="stat">
+              <div class="stat-label">Account credit</div>
+              <div class="stat-value"><%= money(typeof creditBalance === 'number' ? creditBalance : 0) %> <%= currency %></div>
+            </div>
           </div>
+        </div>
+
+        <div class="card">
+          <h2>Account credit</h2>
+          <% if (error) { %><p class="badge badge-canceled" style="display:block;padding:10px 12px;margin-bottom:12px"><%= error %></p><% } %>
+          <p class="muted" style="margin-top:0">Overpayments land here, and so does any credit you give. It pays the client's invoices automatically, oldest first, and is never counted as income twice.</p>
+          <details class="edit-project">
+            <summary>Give credit</summary>
+            <div class="edit-form">
+              <form method="POST" action="/admin/clients/<%= clientRecord.id %>/credit">
+                <label>Amount (<%= currency %>)
+                  <input type="number" name="amount" min="0.01" step="0.01" required>
+                </label>
+                <label>Reason
+                  <input type="text" name="reason" required placeholder="e.g. Goodwill after the outage on 3 Nov">
+                </label>
+                <button type="submit" class="btn-sm">Add credit</button>
+              </form>
+            </div>
+          </details>
+          <% if (typeof creditEntries !== 'undefined' && creditEntries.length) { %>
+            <div class="table-wrap">
+              <table>
+                <thead><tr><th>Date</th><th>What</th><th>Amount</th></tr></thead>
+                <tbody>
+                  <% creditEntries.forEach(entry => { %>
+                    <tr>
+                      <td><%= String(entry.created_at).slice(0, 10) %></td>
+                      <td><%= { overpayment: 'Overpayment', credit_note: 'Credit given', applied: 'Used on an invoice', returned: 'Returned' }[entry.kind] || entry.kind %><% if (entry.note) { %><div class="muted" style="font-size:0.8rem"><%= entry.note %></div><% } %></td>
+                      <td><%= entry.amount < 0 ? '-' : '+' %><%= money(Math.abs(entry.amount)) %> <%= entry.currency %></td>
+                    </tr>
+                  <% }) %>
+                </tbody>
+              </table>
+            </div>
+          <% } %>
         </div>
 
         <div class="card">

@@ -6,7 +6,14 @@ const { requireAdmin } = require('../middleware/auth');
 const { baseUrl } = require('../baseUrl');
 const { hashPassword, verifyPassword } = require('../password');
 const { sendAdminEmail } = require('../mailer');
-const { recordPayment, recordPartPayment, waiveInvoice, describe: describeSubscription } = require('../subscriptions');
+const {
+  recordPayment,
+  recordPartPayment,
+  waiveInvoice,
+  refundInvoice,
+  applyAccountCredit,
+  describe: describeSubscription,
+} = require('../subscriptions');
 const { parseDateInput } = require('../licensing/time');
 const subscriptionStore = require('../subscriptionStore');
 
@@ -194,7 +201,7 @@ router.post('/invoices', requireAdmin, async (req, res) => {
   };
   const grace = days(graceDays, 7);
 
-  await db.createInvoice({
+  const invoice = await db.createInvoice({
     clientId: clientRecord.id,
     projectId: projectId || null,
     clientName: clientRecord.name,
@@ -207,7 +214,22 @@ router.post('/invoices', requireAdmin, async (req, res) => {
     graceDays: due ? grace : null,
     suspendAfterDays: due ? Math.max(grace, days(suspendAfterDays, 30)) : null,
   });
+  // Any account credit the client has pays this first.
+  await applyAccountCredit(invoice, { base: baseUrl(req) });
 
+  res.redirect('/admin/invoices');
+});
+
+// Money given back on a paid invoice: through Paystack, or recorded after refunding by hand.
+// A full refund of a renewal takes back the time it bought.
+router.post('/invoices/:id/refund', requireAdmin, async (req, res) => {
+  const invoice = await db.getInvoice(req.params.id);
+  if (!invoice) return res.redirect('/admin/invoices');
+  const result = await refundInvoice(invoice, Math.round(parseFloat(req.body.amount) * 100), req.body.reason, {
+    throughPaystack: req.body.throughPaystack === '1',
+    base: baseUrl(req),
+  });
+  if (!result.ok) return res.redirect(`/admin/invoices?err=${encodeURIComponent(result.reason)}`);
   res.redirect('/admin/invoices');
 });
 

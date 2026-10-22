@@ -11,7 +11,7 @@
 //
 // What each stage blocks is the client app's decision (see its licence guard);
 // this file only says which stage a subscription is in and when it changes.
-const { addDays, addInterval, daysBetween, toDate } = require('./time');
+const { addDays, addInterval, addMonths, daysBetween, toDate } = require('./time');
 
 const STAGES = ['active', 'grace', 'restricted', 'suspended'];
 
@@ -90,14 +90,15 @@ function currentNotice(sub, info, now) {
 //
 // Depends only on its arguments (the invoice's own paid_at, never "now"), so
 // applying the same payment twice gives the same answer.
-function computeNewPaidThrough({ dueAt, invoicePeriodEnd, paidAt, interval, graceDays }) {
+function computeNewPaidThrough({ dueAt, invoicePeriodEnd, paidAt, interval, graceDays, periodMonths = null }) {
   const continuityCutoff = addDays(dueAt, Math.max(0, Number(graceDays) || 0));
   if (toDate(paidAt).getTime() <= continuityCutoff.getTime()) {
     const periodEnd = toDate(invoicePeriodEnd);
     const due = toDate(dueAt);
     return periodEnd.getTime() > due.getTime() ? periodEnd : due;
   }
-  return addInterval(paidAt, interval);
+  // An invoice for several periods at once buys all of them, from the day it is paid.
+  return periodMonths ? addMonths(paidAt, Number(periodMonths)) : addInterval(paidAt, interval);
 }
 
 const MESSAGES = {
