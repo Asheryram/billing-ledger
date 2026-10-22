@@ -40,7 +40,7 @@
             <div class="stat">
               <div class="stat-label">Renewal</div>
               <div class="stat-value"><%= money(sub.amount) %> <%= currency %></div>
-              <div class="muted" style="margin-top:4px"><%= sub.billing_interval %></div>
+              <div class="muted" style="margin-top:4px"><%= intervalLabel(sub.billing_interval) %></div>
             </div>
           </div>
           <% if (sub.mode !== 'auto') { %>
@@ -157,6 +157,56 @@ LICENSE_PUBLIC_KEY=<%= publicKey %></pre>
             </details>
           <% } %>
 
+          <details class="edit-project" <%= charges.length ? 'open' : '' %>>
+            <summary>Extra charges on the next renewal<%= charges.length ? ` (${charges.length})` : '' %></summary>
+            <div class="edit-form">
+              <p class="muted">Usage or an add-on. It goes on the next renewal invoice, once, at the price you enter.</p>
+              <% charges.forEach(charge => { %>
+                <form method="POST" action="/admin/subscriptions/<%= sub.id %>/charges/<%= charge.id %>/remove" style="display:flex;gap:8px;align-items:center;margin-bottom:6px">
+                  <span><%= charge.description %>: <%= money(charge.amount) %> <%= sub.currency %></span>
+                  <button type="submit" class="btn-secondary btn-sm">Remove</button>
+                </form>
+              <% }) %>
+              <form method="POST" action="/admin/subscriptions/<%= sub.id %>/charge">
+                <label>What for
+                  <input type="text" name="description" required placeholder="e.g. 2,000 extra SMS">
+                </label>
+                <label>Amount (<%= sub.currency %>)
+                  <input type="number" name="amount" min="0.01" step="0.01" required>
+                </label>
+                <button type="submit" class="btn-sm">Add charge</button>
+              </form>
+            </div>
+          </details>
+
+          <% if (sub.mode === 'paused') { %>
+            <details class="edit-project" open>
+              <summary>Paused<%= sub.pause_until ? ` until ${sub.pause_until.slice(0, 10)}` : '' %></summary>
+              <div class="edit-form">
+                <p class="muted">Nothing is billed or limited while paused. Time already paid for is kept for afterwards.</p>
+                <form method="POST" action="/admin/subscriptions/<%= sub.id %>/resume">
+                  <button type="submit" class="btn-sm">Resume now</button>
+                </form>
+              </div>
+            </details>
+          <% } else if (sub.mode === 'auto') { %>
+            <details class="edit-project">
+              <summary>Pause until a date</summary>
+              <div class="edit-form">
+                <p class="muted">A break (a holiday, a closed season). Nothing is billed or limited until then, and the time already paid for is kept for afterwards. It resumes on its own.</p>
+                <form method="POST" action="/admin/subscriptions/<%= sub.id %>/pause">
+                  <label>Resume on
+                    <input type="date" name="until" required>
+                  </label>
+                  <label>Reason
+                    <input type="text" name="reason" required>
+                  </label>
+                  <button type="submit" class="btn-sm">Pause</button>
+                </form>
+              </div>
+            </details>
+          <% } %>
+
           <details class="edit-project">
             <summary>Bill several periods upfront</summary>
             <div class="edit-form">
@@ -256,7 +306,7 @@ LICENSE_PUBLIC_KEY=<%= publicKey %></pre>
                 </label>
                 <label>Renews
                   <select name="interval">
-                    <% intervals.forEach(i => { %><option value="<%= i %>" <%= i === sub.billing_interval ? 'selected' : '' %>><%= i %></option><% }) %>
+                    <% intervals.forEach(i => { %><option value="<%= i %>" <%= i === sub.billing_interval ? 'selected' : '' %>><%= intervalLabel(i) %></option><% }) %>
                   </select>
                 </label>
                 <label>Grace days

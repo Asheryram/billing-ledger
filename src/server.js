@@ -48,6 +48,8 @@ app.use('/static', express.static(path.join(__dirname, '..', 'public')));
 // Available in every template without importing anything — money amounts
 // are stored in the smallest currency unit (cents/pesewas), and this is the
 // one place that turns them into a comma-formatted display string.
+app.locals.intervalLabel = (interval) => require('./licensing/time').INTERVAL_LABELS[interval] || interval;
+app.locals.currencies = () => db.supportedCurrencies();
 app.locals.money = (amountInSmallestUnit) =>
   (amountInSmallestUnit / 100).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 

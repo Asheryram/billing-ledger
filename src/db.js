@@ -298,6 +298,14 @@ async function init() {
     'ALTER TABLE projects ADD COLUMN default_suspend_after_days INTEGER',
     'ALTER TABLE projects ADD COLUMN default_invoice_lead_days INTEGER',
     'ALTER TABLE projects ADD COLUMN billing_emails TEXT',
+    // Tax added on top of an invoice's price, as it was when the invoice was made.
+    'ALTER TABLE invoices ADD COLUMN tax_name TEXT',
+    'ALTER TABLE invoices ADD COLUMN tax_percent REAL',
+    'ALTER TABLE invoices ADD COLUMN tax_amount INTEGER NOT NULL DEFAULT 0',
+    // A free trial, and a pause with an end date (time paid for is kept for afterwards).
+    'ALTER TABLE subscriptions ADD COLUMN trial_until TEXT',
+    'ALTER TABLE subscriptions ADD COLUMN paused_at TEXT',
+    'ALTER TABLE subscriptions ADD COLUMN pause_until TEXT',
   ]) {
     try {
       await client.execute(stmt);
@@ -368,6 +376,18 @@ async function init() {
       ok INTEGER,
       summary TEXT,
       error TEXT
+    )
+  `);
+
+  // Extra charges (usage, add-ons) waiting to go on a subscription's next renewal invoice.
+  await client.execute(`
+    CREATE TABLE IF NOT EXISTS subscription_charges (
+      id TEXT PRIMARY KEY,
+      subscription_id TEXT NOT NULL REFERENCES subscriptions(id),
+      description TEXT NOT NULL,
+      amount INTEGER NOT NULL,
+      created_at TEXT NOT NULL,
+      invoice_id TEXT
     )
   `);
 
@@ -554,6 +574,23 @@ function newAppKey() {
   return `app_${crypto.randomBytes(12).toString('hex')}`;
 }
 
+// The tax rate in force, from TAX_NAME and TAX_PERCENT (none when unset).
+function taxFor(net) {
+  const percent = Number(process.env.TAX_PERCENT);
+  if (!Number.isFinite(percent) || percent <= 0) return { name: null, percent: null, amount: 0 };
+  return { name: (process.env.TAX_NAME || 'Tax').trim(), percent, amount: Math.round((net * percent) / 100) };
+}
+
+// The currencies invoices and subscriptions can be in: the default first.
+function supportedCurrencies() {
+  const fallback = process.env.DEFAULT_CURRENCY || 'GHS';
+  const listed = String(process.env.SUPPORTED_CURRENCIES || '')
+    .split(/[\s,]+/)
+    .map((code) => code.trim().toUpperCase())
+    .filter((code) => /^[A-Z]{3}$/.test(code));
+  return [...new Set([fallback, ...listed])];
+}
+
 async function createInvoice({
   clientId,
   projectId,
@@ -570,8 +607,13 @@ async function createInvoice({
   graceDays = null,
   suspendAfterDays = null,
   periodMonths = null,
+  applyTax = true,
 }) {
   const createdAt = new Date().toISOString();
+  // Tax goes on top of the price, at the rate set when the invoice is made. The invoice's
+  // amount is what the client pays, tax included; the tax is kept alongside for the record.
+  const tax = applyTax ? taxFor(amount) : { name: null, percent: null, amount: 0 };
+  amount += tax.amount;
   let lastError;
   // A collision on the invoice number just means someone else took it a moment
   // ago; look again and take the next one.
@@ -582,8 +624,8 @@ async function createInvoice({
         sql: `INSERT INTO invoices
                 (id, invoice_number, client_id, project_id, client_name, client_email, description, amount, currency,
                  status, created_at, subscription_id, period_start, period_end, due_date,
-                 pauses_project, grace_days, suspend_after_days, period_months)
-              VALUES (?, ? || printf('%04d', (SELECT COUNT(*) + 1 FROM invoices)), ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+                 pauses_project, grace_days, suspend_after_days, period_months, tax_name, tax_percent, tax_amount)
+              VALUES (?, ? || printf('%04d', (SELECT COUNT(*) + 1 FROM invoices)), ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         args: [
           id,
           `${INVOICE_PREFIX}-`,
@@ -603,6 +645,9 @@ async function createInvoice({
           graceDays === null || graceDays === undefined ? null : Number(graceDays),
           suspendAfterDays === null || suspendAfterDays === undefined ? null : Number(suspendAfterDays),
           periodMonths === null || periodMonths === undefined ? null : Number(periodMonths),
+          tax.name,
+          tax.percent,
+          tax.amount,
         ],
       });
       return getInvoice(id);
@@ -1059,6 +1104,53 @@ async function updateProject(id, { name, status, link }) {
 
 // The billing settings of a project: the timings its new items start with (null means the
 // app-wide default) and the extra addresses its billing emails go to.
+// A project changing hands (a client sold or transferred their app). Its subscriptions and
+// everything still unpaid go with it; paid invoices stay as the record of who paid them,
+// and the old client's account credit stays theirs.
+async function moveProject(projectId, toClientId) {
+  const target = await getClient(toClientId);
+  if (!target) throw new Error('Unknown client');
+  await client.batch(
+    [
+      { sql: 'UPDATE projects SET client_id = ? WHERE id = ?', args: [target.id, projectId] },
+      { sql: 'UPDATE subscriptions SET client_id = ? WHERE project_id = ?', args: [target.id, projectId] },
+      {
+        sql: "UPDATE invoices SET client_id = ?, client_name = ?, client_email = ? WHERE project_id = ? AND status = 'pending'",
+        args: [target.id, target.name, target.email, projectId],
+      },
+    ],
+    'write'
+  );
+  return target;
+}
+
+async function addSubscriptionCharge(subscriptionId, description, amount) {
+  const id = generateId();
+  await client.execute({
+    sql: 'INSERT INTO subscription_charges (id, subscription_id, description, amount, created_at) VALUES (?, ?, ?, ?, ?)',
+    args: [id, subscriptionId, description, amount, new Date().toISOString()],
+  });
+  return id;
+}
+
+async function listUnbilledCharges(subscriptionId) {
+  const result = await client.execute({
+    sql: 'SELECT * FROM subscription_charges WHERE subscription_id = ? AND invoice_id IS NULL ORDER BY created_at',
+    args: [subscriptionId],
+  });
+  return result.rows;
+}
+
+async function markChargesBilled(ids, invoiceId) {
+  for (const id of ids) {
+    await client.execute({ sql: 'UPDATE subscription_charges SET invoice_id = ? WHERE id = ? AND invoice_id IS NULL', args: [invoiceId, id] });
+  }
+}
+
+async function removeUnbilledCharge(id) {
+  await client.execute({ sql: 'DELETE FROM subscription_charges WHERE id = ? AND invoice_id IS NULL', args: [id] });
+}
+
 async function updateProjectBilling(id, { graceDays, suspendAfterDays, invoiceLeadDays, billingEmails }) {
   const n = (value) => (value === null || value === undefined || value === '' ? null : Number(value));
   const emails = String(billingEmails || '')
@@ -1573,6 +1665,13 @@ module.exports = {
   markPaid,
   markPaidManually,
   updateProjectBilling,
+  moveProject,
+  taxFor,
+  supportedCurrencies,
+  addSubscriptionCharge,
+  listUnbilledCharges,
+  markChargesBilled,
+  removeUnbilledCharge,
   addAudit,
   listAudit,
   startJobRun,

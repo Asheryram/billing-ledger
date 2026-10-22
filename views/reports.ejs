@@ -18,7 +18,7 @@
           <div class="stat-row">
             <div class="stat">
               <div class="stat-label">Recurring revenue a month</div>
-              <div class="stat-value"><%= money(mrr) %> <%= currency %></div>
+              <div class="stat-value"><% if (mrr.length === 0) { %>0.00 <%= currency %><% } %><% mrr.forEach((m, i) => { %><%= i ? ' + ' : '' %><%= money(m.value) %> <%= m.code %><% }) %></div>
             </div>
             <div class="stat">
               <div class="stat-label">Owed now</div>

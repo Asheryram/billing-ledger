@@ -273,6 +273,7 @@ function buildProjectLicensePayload(project, aggregate, { clientName, now, ttlHo
       stage: subInfo.exempt ? 'active' : subInfo.stage,
       dueAt: subInfo.dueAt,
       mode: sub.mode,
+      trialUntil: sub.trial_until || null,
     })),
     invoices: openInvoices,
     payUrl,

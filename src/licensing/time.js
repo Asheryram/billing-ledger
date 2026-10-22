@@ -35,7 +35,15 @@ function addMonths(value, months) {
   return target;
 }
 
-const INTERVALS = { monthly: 1, quarterly: 3, yearly: 12 };
+const INTERVALS = { monthly: 1, every_2_months: 2, quarterly: 3, every_6_months: 6, yearly: 12 };
+const INTERVAL_LABELS = {
+  monthly: 'a month',
+  every_2_months: 'every 2 months',
+  quarterly: 'every 3 months',
+  every_6_months: 'every 6 months',
+  yearly: 'a year',
+  once: 'one time',
+};
 
 function addInterval(value, interval) {
   const months = INTERVALS[interval];
@@ -59,4 +67,4 @@ function isoDate(value) {
   return toDate(value).toISOString().slice(0, 10);
 }
 
-module.exports = { MS_DAY, INTERVALS, toDate, addDays, addMonths, addInterval, daysBetween, parseDateInput, isoDate };
+module.exports = { MS_DAY, INTERVALS, INTERVAL_LABELS, toDate, addDays, addMonths, addInterval, daysBetween, parseDateInput, isoDate };

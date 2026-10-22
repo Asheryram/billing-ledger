@@ -126,20 +126,31 @@ router.post('/', async (req, res) => {
   const suspendAfterDays = Math.max(graceDays, pick(typed.suspend, projectRow.default_suspend_after_days, 30));
   const invoiceLeadDays = pick(typed.lead, projectRow.default_invoice_lead_days, 14);
 
+  // A free trial starts today and the first invoice goes out before it ends, as usual.
+  const trialDays = blank(b.trialDays) ? 0 : whole(b.trialDays, 0, 365);
+  if (trialDays === null) return back(res, null, { err: 'Free trial days must be a whole number up to 365.' });
+  const start = trialDays > 0 ? addDays(new Date(), trialDays) : paidThrough;
+  const currency = db.supportedCurrencies().includes(b.currency) ? b.currency : process.env.DEFAULT_CURRENCY || 'GHS';
+
   const sub = await store.createSubscription({
     clientId: clientRecord.id,
     projectId,
     planName,
     amount: Math.round(amountNum * 100),
-    currency: process.env.DEFAULT_CURRENCY || 'GHS',
+    currency,
     interval,
-    paidThrough: paidThrough.toISOString(),
+    paidThrough: start.toISOString(),
     graceDays,
     suspendAfterDays,
     invoiceLeadDays,
     autoInvoice: b.autoInvoice === 'on',
     note: (b.note || '').trim(),
   });
+
+  if (trialDays > 0) {
+    await store.updateSubscription(sub.id, { trial_until: start.toISOString() });
+    await store.addEvent(sub.id, 'trial', `${trialDays} day free trial, to ${isoDate(start)}`);
+  }
 
   // If the renewal is already inside its invoicing window, invoice it now
   // instead of leaving the first one for tomorrow's job.
@@ -192,6 +203,7 @@ router.get('/:id', async (req, res) => {
       sub,
       view: service.describe(sub, now),
       events,
+      charges: await db.listUnbilledCharges(sub.id),
       invoices,
       projects,
       intervals: Object.keys(INTERVALS),
@@ -330,6 +342,42 @@ router.post('/:id/reactivate', async (req, res) => {
   });
   if (!result.ok) return back(res, sub.id, { err: result.reason });
   back(res, sub.id, { msg: 'Reactivated.' });
+});
+
+router.post('/:id/pause', async (req, res) => {
+  const sub = await store.getSubscription(req.params.id);
+  if (!sub) return res.status(404).send('Subscription not found');
+  const result = await service.pauseSubscription(sub, { until: parseDateInput(req.body.until), reason: req.body.reason });
+  if (!result.ok) return back(res, sub.id, { err: result.reason });
+  back(res, sub.id, { msg: `Paused until ${req.body.until}. Paid time is kept for afterwards.` });
+});
+
+router.post('/:id/resume', async (req, res) => {
+  const sub = await store.getSubscription(req.params.id);
+  if (!sub) return res.status(404).send('Subscription not found');
+  const result = await service.resumeSubscription(sub, { why: 'resumed early' });
+  if (!result.ok) return back(res, sub.id, { err: result.reason });
+  back(res, sub.id, { msg: `Resumed, paid through ${isoDate(result.paidThrough)}.` });
+});
+
+// Usage or an add-on: goes on the next renewal invoice, once.
+router.post('/:id/charge', async (req, res) => {
+  const sub = await store.getSubscription(req.params.id);
+  if (!sub) return res.status(404).send('Subscription not found');
+  const description = (req.body.description || '').trim();
+  const amount = Math.round(parseFloat(req.body.amount) * 100);
+  if (!description) return back(res, sub.id, { err: 'Say what the charge is for.' });
+  if (!(amount > 0)) return back(res, sub.id, { err: 'Enter an amount above zero.' });
+  await db.addSubscriptionCharge(sub.id, description, amount);
+  await store.addEvent(sub.id, 'charge_added', `${description}, ${(amount / 100).toFixed(2)} ${sub.currency}, on the next renewal`);
+  back(res, sub.id, { msg: 'Added. It goes on the next renewal invoice.' });
+});
+
+router.post('/:id/charges/:chargeId/remove', async (req, res) => {
+  const sub = await store.getSubscription(req.params.id);
+  if (!sub) return res.status(404).send('Subscription not found');
+  await db.removeUnbilledCharge(req.params.chargeId);
+  back(res, sub.id, { msg: 'Charge removed.' });
 });
 
 router.post('/:id/upfront', async (req, res) => {

@@ -27,6 +27,9 @@ const EDITABLE = new Set([
   'discount_percent',
   'ends_at',
   'end_effect',
+  'trial_until',
+  'paused_at',
+  'pause_until',
 ]);
 
 const LIST_SQL = `

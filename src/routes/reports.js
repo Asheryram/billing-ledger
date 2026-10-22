@@ -56,13 +56,13 @@ router.get('/reports', requireAdmin, async (req, res) => {
 
   // Recurring revenue: what the live subscriptions bring in a month, discounts applied.
   const subs = await store.listSubscriptions();
-  let mrr = 0;
+  const mrr = {};
   const upcoming = [];
   for (const sub of subs) {
     const view = service.describe(sub, now);
     if (view.exempt || view.ended || sub.mode === 'canceled') continue;
     const discount = Math.min(100, Math.max(0, Number(sub.discount_percent) || 0));
-    mrr += (sub.amount * (1 - discount / 100)) / (INTERVALS[sub.billing_interval] || 1);
+    mrr[sub.currency] = (mrr[sub.currency] || 0) + (sub.amount * (1 - discount / 100)) / (INTERVALS[sub.billing_interval] || 1);
     const due = toDate(view.dueAt);
     if (due.getTime() >= now.getTime() && due.getTime() <= addDays(now, 30).getTime()) upcoming.push({ sub, view });
   }
@@ -90,7 +90,7 @@ router.get('/reports', requireAdmin, async (req, res) => {
       overdue: overdue.filter((row) => row.daysLate > 0),
       buckets,
       outstanding: overdue.reduce((sum, row) => sum + row.owed, 0),
-      mrr: Math.round(mrr),
+      mrr: Object.entries(mrr).map(([code, value]) => ({ code, value: Math.round(value) })),
       upcoming,
       months,
       creditHeld: Number(credit.total),
@@ -130,8 +130,30 @@ router.get('/projects/:id', requireAdmin, async (req, res) => {
       events,
       licence: service.licensePayload(project, { subs, invoices: open, now }),
       creditBalance: await db.creditBalance(project.client_id, process.env.DEFAULT_CURRENCY || 'GHS'),
+      clients: await db.listClients(),
+      err: typeof req.query.err === 'string' ? req.query.err.slice(0, 200) : '',
     })
   );
+});
+
+// A project changing hands: its subscriptions and unpaid invoices go to the new client.
+router.post('/projects/:id/move', requireAdmin, async (req, res) => {
+  const project = await db.getProject(req.params.id);
+  if (!project) return res.status(404).send('Project not found');
+  const reason = (req.body.reason || '').trim();
+  if (reason.length < 3) return res.redirect(`/admin/projects/${project.id}?err=${encodeURIComponent('Write a short reason.')}`);
+  if (!req.body.clientId || req.body.clientId === project.client_id) {
+    return res.redirect(`/admin/projects/${project.id}?err=${encodeURIComponent('Choose a different client.')}`);
+  }
+  try {
+    const target = await db.moveProject(project.id, req.body.clientId);
+    for (const sub of await store.listSubscriptionsForProject(project.id)) {
+      await store.addEvent(sub.id, 'moved', `project moved to ${target.name}. ${reason}`);
+    }
+  } catch (err) {
+    return res.redirect(`/admin/projects/${project.id}?err=${encodeURIComponent(err.message)}`);
+  }
+  res.redirect(`/admin/projects/${project.id}`);
 });
 
 // ---------------------------------------------------------------- CSV

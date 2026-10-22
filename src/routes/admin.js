@@ -14,7 +14,7 @@ const {
   applyAccountCredit,
   describe: describeSubscription,
 } = require('../subscriptions');
-const { parseDateInput } = require('../licensing/time');
+const { parseDateInput, addMonths } = require('../licensing/time');
 const subscriptionStore = require('../subscriptionStore');
 
 function viewVars(extra = {}) {
@@ -203,21 +203,31 @@ router.post('/invoices', requireAdmin, async (req, res) => {
   const projectRow = projectId ? await db.getProject(projectId) : null;
   const grace = days(graceDays, projectRow?.default_grace_days ?? 7);
 
-  const invoice = await db.createInvoice({
-    clientId: clientRecord.id,
-    projectId: projectId || null,
-    clientName: clientRecord.name,
-    clientEmail: clientRecord.email,
-    description: (description || '').trim(),
-    amount: Math.round(amountNum * 100),
-    currency: process.env.DEFAULT_CURRENCY || 'GHS',
-    dueDate: due ? due.toISOString() : null,
-    pausesProject: blocks,
-    graceDays: due ? grace : null,
-    suspendAfterDays: due ? Math.max(grace, days(suspendAfterDays, projectRow?.default_suspend_after_days ?? 30)) : null,
-  });
-  // Any account credit the client has pays this first.
-  await applyAccountCredit(invoice, { base: baseUrl(req) });
+  const currency = db.supportedCurrencies().includes(req.body.currency) ? req.body.currency : process.env.DEFAULT_CURRENCY || 'GHS';
+  const total = Math.round(amountNum * 100);
+  // Installments: the same item split into equal monthly parts, each its own one-time item
+  // with its own due date (the last part takes any odd pesewa).
+  const parts = due ? Math.min(24, Math.max(1, parseInt(req.body.installments, 10) || 1)) : 1;
+  const text = (description || '').trim();
+  for (let index = 0; index < parts; index++) {
+    const share = index < parts - 1 ? Math.floor(total / parts) : total - Math.floor(total / parts) * (parts - 1);
+    const dueAt = due ? addMonths(due, index) : null;
+    const invoice = await db.createInvoice({
+      clientId: clientRecord.id,
+      projectId: projectId || null,
+      clientName: clientRecord.name,
+      clientEmail: clientRecord.email,
+      description: parts > 1 ? `${text || 'Payment'} (${index + 1} of ${parts})` : text,
+      amount: share,
+      currency,
+      dueDate: dueAt ? dueAt.toISOString() : null,
+      pausesProject: blocks,
+      graceDays: due ? grace : null,
+      suspendAfterDays: due ? Math.max(grace, days(suspendAfterDays, projectRow?.default_suspend_after_days ?? 30)) : null,
+    });
+    // Any account credit the client has pays this first.
+    await applyAccountCredit(invoice, { base: baseUrl(req) });
+  }
 
   res.redirect('/admin/invoices');
 });

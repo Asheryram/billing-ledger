@@ -108,7 +108,7 @@
                       <div class="muted" style="font-size:0.8rem;margin-top:3px"><%= view.exempt ? '' : view.label %></div>
                     </td>
                     <td><%= sub.paid_through.slice(0, 10) %></td>
-                    <td><%= money(sub.amount) %> <%= sub.currency %> / <%= sub.billing_interval.replace('ly', '') %></td>
+                    <td><%= money(sub.amount) %> <%= sub.currency %> / <%= intervalLabel(sub.billing_interval) %></td>
                     <td>
                       <% if (seen === null) { %>
                         <span class="muted">never</span>
@@ -162,15 +162,21 @@
               <label>Plan name
                 <input type="text" name="planName" value="Data Hub" required>
               </label>
-              <label>Amount (<%= currency %>)
+              <label>Amount
                 <input type="number" name="amount" step="0.01" min="0.01" required>
+              </label>
+              <label>Currency
+                <select name="currency"><% currencies().forEach(c => { %><option value="<%= c %>"><%= c %></option><% }) %></select>
               </label>
               <label>Renews
                 <select name="interval">
                   <% intervals.forEach(i => { %>
-                    <option value="<%= i %>"><%= i %></option>
+                    <option value="<%= i %>"><%= intervalLabel(i) %></option>
                   <% }) %>
                 </select>
+              </label>
+              <label>Free trial days (optional: starts today, the first invoice goes out before it ends)
+                <input type="number" name="trialDays" min="0" max="365" placeholder="0">
               </label>
               <label>Paid through (the date their current payment runs out)
                 <input type="date" name="paidThrough" value="<%= today %>" required>

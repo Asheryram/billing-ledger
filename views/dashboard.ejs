@@ -56,8 +56,11 @@
               <label>What's this for?
                 <input type="text" name="description" placeholder="e.g. Website design — March invoice">
               </label>
-              <label>Amount (<%= currency %>)
+              <label>Amount
                 <input type="number" name="amount" min="1" step="0.01" required>
+              </label>
+              <label>Currency
+                <select name="currency"><% currencies().forEach(c => { %><option value="<%= c %>"><%= c %></option><% }) %></select>
               </label>
               <details class="edit-project">
                 <summary>One-time item with a due date (optional)</summary>
@@ -72,6 +75,9 @@
                   </label>
                   <label>Grace days after the due date
                     <input type="number" name="graceDays" min="0" max="365" placeholder="project default (7)">
+                  </label>
+                  <label>Split into monthly installments (1 means one payment)
+                    <input type="number" name="installments" min="1" max="24" value="1">
                   </label>
                   <label>Fully paused after (days after the due date)
                     <input type="number" name="suspendAfterDays" min="0" max="365" placeholder="project default (30)">
@@ -145,6 +151,9 @@
                     </td>
                     <td>
                       <%= money(inv.amount) %> <%= inv.currency %>
+                      <% if (Number(inv.tax_amount) > 0) { %>
+                        <div class="muted" style="font-size:0.8rem">includes <%= inv.tax_name %> <%= money(inv.tax_amount) %></div>
+                      <% } %>
                       <% if (inv.status === 'pending' && Number(inv.amount_paid) > 0) { %>
                         <div class="muted" style="font-size:0.8rem"><%= money(inv.amount_paid) %> paid, <%= money(inv.amount - inv.amount_paid) %> still owed</div>
                       <% } %>

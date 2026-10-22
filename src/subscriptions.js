@@ -161,9 +161,12 @@ async function ensureRenewalInvoice(sub, { now = new Date(), base, deps, dryRun 
   if (dryRun) return { dryRun: true, periodStart, periodEnd };
 
   // A standing discount comes off every renewal; the subscription's own price is unchanged.
+  // Extra charges added since the last renewal go on this invoice, at full price.
   const discount = Math.min(100, Math.max(0, Number(sub.discount_percent) || 0));
-  const amount = Math.round(sub.amount * (1 - discount / 100));
-  if (amount <= 0) return null; // a 100% discount: nothing to bill
+  const charges = await db.listUnbilledCharges(sub.id);
+  const extras = charges.reduce((sum, charge) => sum + Number(charge.amount), 0);
+  const amount = Math.round(sub.amount * (1 - discount / 100)) + extras;
+  if (amount <= 0) return null; // a 100% discount and nothing extra: nothing to bill
 
   let invoice;
   try {
@@ -172,7 +175,7 @@ async function ensureRenewalInvoice(sub, { now = new Date(), base, deps, dryRun 
       projectId: sub.project_id,
       clientName: sub.client_name,
       clientEmail: sub.client_email,
-      description: `${sub.plan_name} subscription, ${isoDate(periodStart)} to ${isoDate(periodEnd)}${discount ? ` (${discount}% discount)` : ''}`,
+      description: `${sub.plan_name} subscription, ${isoDate(periodStart)} to ${isoDate(periodEnd)}${discount ? ` (${discount}% discount)` : ''}${charges.length ? `, plus ${charges.map((c) => `${c.description} ${money(c.amount)}`).join(', ')}` : ''}`,
       amount,
       currency: sub.currency,
       subscriptionId: sub.id,
@@ -186,6 +189,7 @@ async function ensureRenewalInvoice(sub, { now = new Date(), base, deps, dryRun 
   }
 
   await store.addEvent(sub.id, 'invoice_created', `${invoice.invoice_number}, ${money(invoice.amount)} ${invoice.currency}`);
+  if (charges.length) await db.markChargesBilled(charges.map((c) => c.id), invoice.id);
   // Any account credit the client has pays this first; if it covers it all, there is
   // nothing to email about but the receipt.
   const credited = await applyAccountCredit(invoice, { base, deps: d, now });
@@ -547,7 +551,21 @@ async function runDaily({ now = new Date(), base, dryRun = false, deps } = {}) {
     }
   }
 
-  // 3. Each subscription on its own, so one bad row can't stop the rest.
+  // 3. Pauses whose end date has come: back on the schedule, paid time intact.
+  if (!dryRun) {
+    for (const sub of await store.listSubscriptions()) {
+      if (sub.mode === 'paused' && sub.pause_until && toDate(sub.pause_until).getTime() <= toDate(now).getTime()) {
+        try {
+          await resumeSubscription(sub, { now });
+          summary.stageChanges.push(`${sub.client_name} / ${sub.plan_name}: pause ended`);
+        } catch (err) {
+          summary.errors.push(`resume ${sub.plan_name}: ${err.message}`);
+        }
+      }
+    }
+  }
+
+  // 4. Each subscription on its own, so one bad row can't stop the rest.
   for (const sub of await store.listSubscriptions()) {
     const label = `${sub.client_name} / ${sub.plan_name}`;
     try {
@@ -683,6 +701,8 @@ function describe(sub, now = new Date()) {
     label = `${late} day${late === 1 ? '' : 's'} overdue`;
   }
   if (!info.ended && sub.ends_at) label += `, ends ${isoDate(sub.ends_at)}`;
+  if (sub.trial_until && toDate(now).getTime() < toDate(sub.trial_until).getTime() && !info.exempt) label = `Free trial, ends ${isoDate(sub.trial_until)}`;
+  if (sub.mode === 'paused' && sub.pause_until) label = `Paused until ${isoDate(sub.pause_until)}`;
   return { ...info, label, stageClass: info.exempt ? 'exempt' : info.stage };
 }
 
@@ -759,6 +779,31 @@ async function reactivateSubscription(sub, { paidThrough = null, billNow = false
   return { ok: true, subscription: await store.getSubscription(sub.id) };
 }
 
+// A break with an end date: nothing is billed or limited meanwhile, and whatever time was
+// already paid for is still there afterwards. Overdue debt is not wiped by a pause.
+async function pauseSubscription(sub, { until, reason, now = new Date() } = {}) {
+  const why = (reason || '').trim();
+  if (why.length < 3) return { ok: false, reason: 'Write a short reason, so you remember why.' };
+  if (!until || toDate(until).getTime() <= toDate(now).getTime()) return { ok: false, reason: 'Choose a date in the future to resume on.' };
+  if (sub.mode !== 'auto') return { ok: false, reason: 'Only an active subscription can be paused.' };
+  await store.updateSubscription(sub.id, { mode: 'paused', paused_at: toDate(now).toISOString(), pause_until: toDate(until).toISOString() });
+  await store.addEvent(sub.id, 'paused', `until ${isoDate(until)}. ${why}`);
+  return { ok: true };
+}
+
+async function resumeSubscription(sub, { now = new Date(), why = 'pause ended' } = {}) {
+  if (sub.mode !== 'paused') return { ok: false, reason: 'It is not paused.' };
+  const at = toDate(now);
+  let paidThrough = toDate(sub.paid_through);
+  if (sub.paused_at) {
+    const remaining = paidThrough.getTime() - toDate(sub.paused_at).getTime();
+    if (remaining > 0) paidThrough = new Date(at.getTime() + remaining);
+  }
+  await store.updateSubscription(sub.id, { mode: 'auto', paused_at: null, pause_until: null, paid_through: paidThrough.toISOString() });
+  await store.addEvent(sub.id, 'resumed', `${why}, now paid through ${isoDate(paidThrough)}`);
+  return { ok: true, paidThrough };
+}
+
 // The daily job, with a record of each run so a job that stopped is noticed.
 async function runDailyRecorded(options = {}) {
   if (options.dryRun) return runDaily(options);
@@ -803,6 +848,8 @@ module.exports = {
   dailyJobHealth,
   cancelSubscription,
   reactivateSubscription,
+  pauseSubscription,
+  resumeSubscription,
   recipients,
   licensePayload,
   describe,
