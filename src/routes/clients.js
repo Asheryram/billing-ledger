@@ -117,4 +117,24 @@ router.post('/:id/projects/:projectId', async (req, res) => {
   res.redirect(`/admin/clients/${req.params.id}`);
 });
 
+router.post('/:id/projects/:projectId/billing', async (req, res) => {
+  const project = await db.getProject(req.params.projectId);
+  if (!project || project.client_id !== req.params.id) return res.redirect(`/admin/clients/${req.params.id}`);
+  const inRange = (value, max) => {
+    if (value === undefined || value === null || String(value).trim() === '') return null;
+    const n = Number(value);
+    return Number.isInteger(n) && n >= 0 && n <= max ? n : null;
+  };
+  const grace = inRange(req.body.graceDays, 90);
+  let suspend = inRange(req.body.suspendAfterDays, 365);
+  if (grace !== null && suspend !== null && suspend < grace) suspend = grace;
+  await db.updateProjectBilling(project.id, {
+    graceDays: grace,
+    suspendAfterDays: suspend,
+    invoiceLeadDays: inRange(req.body.invoiceLeadDays, 60),
+    billingEmails: req.body.billingEmails,
+  });
+  res.redirect(`/admin/clients/${req.params.id}`);
+});
+
 module.exports = router;

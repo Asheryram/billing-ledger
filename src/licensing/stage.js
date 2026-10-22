@@ -53,6 +53,14 @@ function computeStage(sub, now) {
 
   if (FREE_MODES.includes(sub.mode)) return { ...base, stage: 'active', exempt: true };
 
+  // A cancelled subscription that has reached its end. 'release': the client no longer
+  // needs it, so it stops counting and never limits the app. 'pause': the app itself was
+  // cancelled, so it stops.
+  if (sub.ends_at && at.getTime() >= toDate(sub.ends_at).getTime()) {
+    if (sub.end_effect === 'pause') return { ...base, stage: 'suspended', ended: true };
+    return { ...base, stage: 'active', exempt: true, ended: true };
+  }
+
   let stage;
   if (at.getTime() < dueAt.getTime()) stage = 'active';
   else if (at.getTime() < graceEndsAt.getTime()) stage = 'grace';
@@ -66,7 +74,8 @@ function computeStage(sub, now) {
 // message that matches today, never a burst of the ones they missed. The caller
 // records what it sent, so a notice goes out once per billing period.
 function currentNotice(sub, info, now) {
-  if (info.exempt) return null;
+  // Nothing to chase once a cancellation has taken effect.
+  if (info.exempt || info.ended) return null;
   const at = toDate(now);
 
   if (info.stage === 'active') {

@@ -289,6 +289,15 @@ async function init() {
     'ALTER TABLE invoices ADD COLUMN period_months INTEGER',
     // A standing discount on every renewal invoice of a subscription, in percent.
     'ALTER TABLE subscriptions ADD COLUMN discount_percent INTEGER NOT NULL DEFAULT 0',
+    // A cancellation: when it ends, and what happens to the app then ('release' stops it
+    // counting, 'pause' stops the app).
+    'ALTER TABLE subscriptions ADD COLUMN ends_at TEXT',
+    'ALTER TABLE subscriptions ADD COLUMN end_effect TEXT',
+    // Per project: the timings new items start with, and extra people who get its billing emails.
+    'ALTER TABLE projects ADD COLUMN default_grace_days INTEGER',
+    'ALTER TABLE projects ADD COLUMN default_suspend_after_days INTEGER',
+    'ALTER TABLE projects ADD COLUMN default_invoice_lead_days INTEGER',
+    'ALTER TABLE projects ADD COLUMN billing_emails TEXT',
   ]) {
     try {
       await client.execute(stmt);
@@ -332,6 +341,33 @@ async function init() {
       reference TEXT,
       note TEXT,
       paid_at TEXT NOT NULL
+    )
+  `);
+
+  // Every change made in the admin area: who, when, from where, and what was sent.
+  await client.execute(`
+    CREATE TABLE IF NOT EXISTS audit_log (
+      id TEXT PRIMARY KEY,
+      at TEXT NOT NULL,
+      actor TEXT NOT NULL,
+      ip TEXT,
+      method TEXT NOT NULL,
+      path TEXT NOT NULL,
+      status INTEGER,
+      detail TEXT
+    )
+  `);
+
+  // Each run of a scheduled job, so a job that stopped running is noticed.
+  await client.execute(`
+    CREATE TABLE IF NOT EXISTS job_runs (
+      id TEXT PRIMARY KEY,
+      job TEXT NOT NULL,
+      started_at TEXT NOT NULL,
+      finished_at TEXT,
+      ok INTEGER,
+      summary TEXT,
+      error TEXT
     )
   `);
 
@@ -1021,6 +1057,53 @@ async function updateProject(id, { name, status, link }) {
   });
 }
 
+// The billing settings of a project: the timings its new items start with (null means the
+// app-wide default) and the extra addresses its billing emails go to.
+async function updateProjectBilling(id, { graceDays, suspendAfterDays, invoiceLeadDays, billingEmails }) {
+  const n = (value) => (value === null || value === undefined || value === '' ? null : Number(value));
+  const emails = String(billingEmails || '')
+    .split(/[\s,;]+/)
+    .map((email) => email.trim())
+    .filter((email) => /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email));
+  await client.execute({
+    sql: `UPDATE projects SET default_grace_days = ?, default_suspend_after_days = ?, default_invoice_lead_days = ?, billing_emails = ?
+          WHERE id = ?`,
+    args: [n(graceDays), n(suspendAfterDays), n(invoiceLeadDays), emails.join(', ') || null, id],
+  });
+}
+
+// ---------------------------------------------------------------- audit and job health
+
+async function addAudit({ actor, ip, method, path, status, detail }) {
+  await client.execute({
+    sql: 'INSERT INTO audit_log (id, at, actor, ip, method, path, status, detail) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+    args: [generateId(), new Date().toISOString(), actor, ip || null, method, path, status || null, detail || null],
+  });
+}
+
+async function listAudit(limit = 200) {
+  const result = await client.execute({ sql: 'SELECT * FROM audit_log ORDER BY at DESC LIMIT ?', args: [limit] });
+  return result.rows;
+}
+
+async function startJobRun(job) {
+  const id = generateId();
+  await client.execute({ sql: 'INSERT INTO job_runs (id, job, started_at) VALUES (?, ?, ?)', args: [id, job, new Date().toISOString()] });
+  return id;
+}
+
+async function finishJobRun(id, { ok, summary, error }) {
+  await client.execute({
+    sql: 'UPDATE job_runs SET finished_at = ?, ok = ?, summary = ?, error = ? WHERE id = ?',
+    args: [new Date().toISOString(), ok ? 1 : 0, summary ? JSON.stringify(summary).slice(0, 20000) : null, error || null, id],
+  });
+}
+
+async function lastJobRuns(job, limit = 10) {
+  const result = await client.execute({ sql: 'SELECT * FROM job_runs WHERE job = ? ORDER BY started_at DESC LIMIT ?', args: [job, limit] });
+  return result.rows;
+}
+
 // name+type is idempotent (get-or-create): re-adding "Rent"/expense, even
 // as "rent" or " Rent ", resolves to the existing row instead of creating a
 // near-duplicate — checked case-insensitively before inserting, since the
@@ -1489,6 +1572,12 @@ module.exports = {
   findByReference,
   markPaid,
   markPaidManually,
+  updateProjectBilling,
+  addAudit,
+  listAudit,
+  startJobRun,
+  finishJobRun,
+  lastJobRuns,
   invoiceBalance,
   addPartPayment,
   creditBalance,

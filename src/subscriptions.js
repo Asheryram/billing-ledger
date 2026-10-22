@@ -18,6 +18,7 @@ const {
   balanceOf,
   isBlockingOneTime,
   oneTimeAsSubscription,
+  effectiveDueAt,
 } = require('./licensing/stage');
 const { INTERVALS, addInterval, addDays, addMonths, isoDate, toDate } = require('./licensing/time');
 
@@ -33,6 +34,13 @@ function realDeps(overrides = {}) {
     ...overrides,
   };
 }
+
+// The client, plus anyone else the project's billing emails go to.
+function recipients(primary, extra) {
+  const all = [primary, ...String(extra || '').split(/[\s,;]+/)].map((email) => (email || '').trim()).filter(Boolean);
+  return [...new Set(all)].join(', ');
+}
+const subRecipients = (sub) => recipients(sub.client_email, sub.project_billing_emails);
 
 function link(base, path) {
   return base ? `${base.replace(/\/$/, '')}${path}` : null;
@@ -140,6 +148,7 @@ function receiptEmail(invoice, { received, balance, base }) {
 async function ensureRenewalInvoice(sub, { now = new Date(), base, deps, dryRun = false, force = false } = {}) {
   const d = realDeps(deps);
   if (!force && (!sub.auto_invoice || sub.mode !== 'auto')) return null;
+  if (sub.ends_at) return null; // cancelled: nothing more to bill
   if (sub.open_invoice_id) return null;
 
   if (!force) {
@@ -183,7 +192,7 @@ async function ensureRenewalInvoice(sub, { now = new Date(), base, deps, dryRun 
   if (credited.paid) return invoice;
   const info = computeStage(sub, now);
   const email = noticeEmail('invoice', { sub, info, invoice: await db.getInvoice(invoice.id), base });
-  await d.sendEmail({ to: sub.client_email, ...email });
+  await d.sendEmail({ to: subRecipients(sub), ...email });
   return invoice;
 }
 
@@ -226,7 +235,7 @@ async function createMultiPeriodInvoice(sub, periods, { discountPercent = 0, bas
   const credited = await applyAccountCredit(invoice, { base, deps: d, now });
   if (!credited.paid) {
     const info = computeStage(sub, now);
-    await d.sendEmail({ to: sub.client_email, ...noticeEmail('invoice', { sub, info, invoice: await db.getInvoice(invoice.id), base }) });
+    await d.sendEmail({ to: subRecipients(sub), ...noticeEmail('invoice', { sub, info, invoice: await db.getInvoice(invoice.id), base }) });
   }
   return { ok: true, invoice };
 }
@@ -486,7 +495,7 @@ async function finishSubscriptionPayment(invoiceId, { now = new Date(), base, de
     `You are paid through ${isoDate(sub.paid_through)}.` +
     (restored ? ' Everything is back to normal.' : '') +
     `\n\n${businessName()}`;
-  await d.sendEmail({ to: sub.client_email, subject: restored ? `${sub.plan_name} is back to normal` : `Payment received for ${sub.plan_name}`, text });
+  await d.sendEmail({ to: subRecipients(sub), subject: restored ? `${sub.plan_name} is back to normal` : `Payment received for ${sub.plan_name}`, text });
   return { subscription: sub, restored, before, after: after.stage };
 }
 
@@ -504,6 +513,8 @@ async function runDaily({ now = new Date(), base, dryRun = false, deps } = {}) {
     invoicesCreated: [],
     notices: [],
     stageChanges: [],
+    suspended: [],
+    silentApps: [],
     errors: [],
   };
 
@@ -544,6 +555,7 @@ async function runDaily({ now = new Date(), base, dryRun = false, deps } = {}) {
 
       if (sub.last_stage !== info.stage) {
         summary.stageChanges.push(`${label}: ${sub.last_stage || 'new'} to ${info.stage}`);
+        if (info.stage === 'suspended' && !info.ended) summary.suspended.push(`${sub.project_name || label} (${sub.plan_name})`);
         if (!dryRun) {
           await store.updateSubscription(sub.id, { last_stage: info.stage });
           await store.addEvent(sub.id, 'stage_changed', `${sub.last_stage || 'new'} to ${info.stage}`, toDate(now).toISOString());
@@ -563,7 +575,7 @@ async function runDaily({ now = new Date(), base, dryRun = false, deps } = {}) {
       if (!(await store.claimNotice(sub.id, periodKey, kind, toDate(now)))) continue;
 
       const invoice = created && !created.dryRun ? created : sub.open_invoice_id ? await db.getInvoice(sub.open_invoice_id) : null;
-      const sent = await d.sendEmail({ to: sub.client_email, ...noticeEmail(kind, { sub, info, invoice, base }) });
+      const sent = await d.sendEmail({ to: subRecipients(sub), ...noticeEmail(kind, { sub, info, invoice, base }) });
       if (sent) {
         summary.notices.push(`${label}: ${kind}`);
         await store.addEvent(sub.id, 'notice_sent', kind);
@@ -589,7 +601,8 @@ async function runDaily({ now = new Date(), base, dryRun = false, deps } = {}) {
         continue;
       }
       if (!(await db.claimInvoiceNotice(invoice.id, kind, toDate(now)))) continue;
-      const sent = await d.sendEmail({ to: invoice.client_email, ...oneTimeNoticeEmail(kind, { invoice, info, base }) });
+      const project = invoice.project_id ? await db.getProject(invoice.project_id) : null;
+      const sent = await d.sendEmail({ to: recipients(invoice.client_email, project && project.billing_emails), ...oneTimeNoticeEmail(kind, { invoice, info, base }) });
       if (sent) summary.notices.push(`${label}: ${kind}`);
       else await db.releaseInvoiceNotice(invoice.id, kind);
     } catch (err) {
@@ -597,9 +610,35 @@ async function runDaily({ now = new Date(), base, dryRun = false, deps } = {}) {
     }
   }
 
-  // 5. One short email to the admin, only when something actually happened.
+  // 5. Apps that should be checking in but have gone quiet: down, or someone removed the check.
+  try {
+    const quietSince = addDays(now, -3).getTime();
+    const seen = new Set();
+    for (const sub of await store.listSubscriptions()) {
+      if (!sub.project_id || seen.has(sub.project_id)) continue;
+      if (computeStage(sub, now).exempt) continue;
+      const last = sub.project_last_seen_at ? toDate(sub.project_last_seen_at).getTime() : null;
+      const created = toDate(sub.created_at).getTime();
+      if ((last === null && created < quietSince) || (last !== null && last < quietSince)) {
+        seen.add(sub.project_id);
+        summary.silentApps.push(`${sub.project_name}: ${last === null ? 'has never checked in' : `last checked in ${isoDate(new Date(last))}`}`);
+      }
+    }
+  } catch (err) {
+    summary.errors.push(`check-ins: ${err.message}`);
+  }
+
+  // 6. A project that just stopped is urgent: its own email, not a line in the summary.
+  if (summary.suspended.length && !dryRun) {
+    await d.sendAdminEmail({
+      subject: `Paused for non-payment: ${summary.suspended.join(', ')}`,
+      text: `These apps have just been paused for the public because a payment is long overdue:\n\n${summary.suspended.map((item) => `  - ${item}`).join('\n')}\n\nPayouts and refunds still work. They come back as soon as the payment is recorded.`,
+    });
+  }
+
+  // 7. One short email to the admin, only when something actually happened.
   const interesting =
-    summary.reconciled.length || summary.applied.length || summary.invoicesCreated.length || summary.stageChanges.length || summary.errors.length;
+    summary.reconciled.length || summary.applied.length || summary.invoicesCreated.length || summary.stageChanges.length || summary.errors.length || summary.silentApps.length;
   if (interesting && !dryRun) {
     const lines = [
       ['Payments found by the daily check', summary.reconciled],
@@ -607,6 +646,7 @@ async function runDaily({ now = new Date(), base, dryRun = false, deps } = {}) {
       ['Renewal invoices created', summary.invoicesCreated],
       ['Stage changes', summary.stageChanges],
       ['Reminders sent', summary.notices],
+      ['Apps not checking in', summary.silentApps],
       ['Problems', summary.errors],
     ]
       .filter(([, items]) => items.length)
@@ -634,14 +674,114 @@ function describe(sub, now = new Date()) {
   const info = computeStage(sub, now);
   const days = Math.ceil(info.daysUntilDue);
   let label;
-  if (info.exempt) label = sub.mode === 'paused' ? 'Paused' : 'Exempt';
+  if (info.ended) label = info.stage === 'suspended' ? 'Ended, app paused' : 'Ended';
+  else if (info.exempt) label = sub.mode === 'paused' ? 'Paused' : 'Exempt';
   else if (info.stage === 'active') label = days <= 30 ? `Due in ${days} day${days === 1 ? '' : 's'}` : 'Paid up';
   else {
     // Whole days since it fell due: 40.3 days late reads as 40, not 41.
     const late = Math.floor(-info.daysUntilDue);
     label = `${late} day${late === 1 ? '' : 's'} overdue`;
   }
+  if (!info.ended && sub.ends_at) label += `, ends ${isoDate(sub.ends_at)}`;
   return { ...info, label, stageClass: info.exempt ? 'exempt' : info.stage };
+}
+
+// ---------------------------------------------------------------- cancel and reactivate
+
+// Ends a subscription, now or when its paid time runs out. 'release': the client no longer
+// needs it, so it stops counting and never limits the app. 'pause': the app itself is
+// being cancelled, so it stops. An optional final invoice bills anything still owed.
+async function cancelSubscription(sub, { when = 'term_end', effect = 'release', finalAmount = 0, reason, base, deps, now = new Date() } = {}) {
+  const d = realDeps(deps);
+  const why = (reason || '').trim();
+  if (why.length < 3) return { ok: false, reason: 'Write a short reason, so you remember why.' };
+  if (!['term_end', 'now'].includes(when) || !['release', 'pause'].includes(effect)) return { ok: false, reason: 'Choose when it ends and what happens then.' };
+  if (sub.ends_at) return { ok: false, reason: 'It is already cancelled. Reactivate it first to change that.' };
+
+  const termEnd = effectiveDueAt(sub);
+  const endsAt = when === 'now' || termEnd.getTime() <= toDate(now).getTime() ? toDate(now) : termEnd;
+  await store.updateSubscription(sub.id, { mode: 'canceled', ends_at: endsAt.toISOString(), end_effect: effect });
+  // Ending now: the renewal waiting to be paid is no longer owed.
+  if (endsAt.getTime() <= toDate(now).getTime() && sub.open_invoice_id) await db.cancelInvoice(sub.open_invoice_id);
+
+  let finalInvoice = null;
+  if (finalAmount > 0) {
+    finalInvoice = await db.createInvoice({
+      clientId: sub.client_id,
+      projectId: sub.project_id,
+      clientName: sub.client_name,
+      clientEmail: sub.client_email,
+      description: `${sub.plan_name}: final invoice on cancellation`,
+      amount: finalAmount,
+      currency: sub.currency,
+      dueDate: addDays(now, 7).toISOString(),
+    });
+    await applyAccountCredit(finalInvoice, { base, deps: d, now });
+  }
+  await store.addEvent(sub.id, 'canceled', `ends ${isoDate(endsAt)}, then ${effect === 'pause' ? 'the app pauses' : 'it stops counting'}${finalInvoice ? `, final invoice ${finalInvoice.invoice_number}` : ''}. ${why}`);
+  const finalLine = finalInvoice ? ` A final invoice of ${money(finalAmount)} ${sub.currency} is waiting: ${link(base, `/pay/${finalInvoice.id}`) || finalInvoice.invoice_number}` : '';
+  await d.sendEmail({
+    to: subRecipients(sub),
+    subject: `${sub.plan_name} cancelled`,
+    text: `Hello ${sub.client_name},\n\nYour ${sub.plan_name} subscription is cancelled and ends on ${isoDate(endsAt)}. No further renewal invoices will be sent.${finalLine}\n\n${businessName()}`,
+  });
+  return { ok: true, endsAt, finalInvoice };
+}
+
+// Brings a cancelled or ended subscription back. Either from a date already paid up to,
+// or billed from today; an optional reactivation fee is invoiced on its own.
+async function reactivateSubscription(sub, { paidThrough = null, billNow = false, fee = 0, reason, base, deps, now = new Date() } = {}) {
+  const d = realDeps(deps);
+  const why = (reason || '').trim();
+  if (why.length < 3) return { ok: false, reason: 'Write a short reason, so you remember why.' };
+  if (sub.mode !== 'canceled' && !sub.ends_at) return { ok: false, reason: 'It is not cancelled.' };
+  if (!paidThrough && !billNow) return { ok: false, reason: 'Give the date it is paid up to, or bill it from today.' };
+
+  const from = paidThrough ? toDate(paidThrough) : toDate(now);
+  await store.updateSubscription(sub.id, { mode: 'auto', ends_at: null, end_effect: null, paid_through: from.toISOString(), courtesy_until: null });
+  await store.addEvent(sub.id, 'reactivated', `paid through ${isoDate(from)}${fee > 0 ? `, fee ${money(fee)} ${sub.currency}` : ''}. ${why}`);
+
+  if (fee > 0) {
+    const feeInvoice = await db.createInvoice({
+      clientId: sub.client_id,
+      projectId: sub.project_id,
+      clientName: sub.client_name,
+      clientEmail: sub.client_email,
+      description: `${sub.plan_name}: reactivation`,
+      amount: fee,
+      currency: sub.currency,
+      dueDate: toDate(now).toISOString(),
+    });
+    await applyAccountCredit(feeInvoice, { base, deps: d, now });
+  }
+  const fresh = await store.getSubscription(sub.id);
+  if (billNow) await ensureRenewalInvoice(fresh, { now, base, deps: d, force: true });
+  return { ok: true, subscription: await store.getSubscription(sub.id) };
+}
+
+// The daily job, with a record of each run so a job that stopped is noticed.
+async function runDailyRecorded(options = {}) {
+  if (options.dryRun) return runDaily(options);
+  const runId = await db.startJobRun('daily');
+  try {
+    const summary = await runDaily(options);
+    await db.finishJobRun(runId, { ok: summary.errors.length === 0, summary, error: summary.errors.join('; ') || null });
+    return summary;
+  } catch (err) {
+    await db.finishJobRun(runId, { ok: false, error: err.message });
+    throw err;
+  }
+}
+
+// Whether the daily job is healthy: it ran within the last day and a half, and cleanly.
+async function dailyJobHealth(now = new Date()) {
+  const [last] = await db.lastJobRuns('daily', 1);
+  if (!last) return { ok: false, last: null, message: 'The daily job has never run.' };
+  const age = (toDate(now).getTime() - toDate(last.started_at).getTime()) / 3600000;
+  if (!last.finished_at) return { ok: age < 1, last, message: age < 1 ? 'Running now.' : `The run started ${isoDate(last.started_at)} never finished.` };
+  if (age > 36) return { ok: false, last, message: `The daily job last ran ${Math.floor(age / 24)} day(s) ago. Check the scheduler.` };
+  if (!last.ok) return { ok: false, last, message: `The last run had problems: ${last.error || 'see the summary'}` };
+  return { ok: true, last, message: `Last ran ${last.started_at.slice(0, 16).replace('T', ' ')} UTC, all fine.` };
 }
 
 module.exports = {
@@ -659,6 +799,11 @@ module.exports = {
   refundInvoice,
   finishSubscriptionPayment,
   runDaily,
+  runDailyRecorded,
+  dailyJobHealth,
+  cancelSubscription,
+  reactivateSubscription,
+  recipients,
   licensePayload,
   describe,
 };

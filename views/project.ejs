@@ -1,0 +1,139 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title><%= project.name %> | <%= businessName %></title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+  <div class="app-shell">
+    <%- include('partials/sidebar', { active: 'clients' }) %>
+    <main class="app-main">
+      <div class="container">
+        <p class="muted"><a href="/admin/clients/<%= project.client_id %>">&#8592; <%= project.client_name %></a></p>
+        <h1><%= project.name %></h1>
+        <p class="muted">The whole billing history of this app: what it pays for, every invoice and payment, and everything that happened.</p>
+
+        <div class="card">
+          <div class="stat-row">
+            <div class="stat">
+              <div class="stat-label">The app is told</div>
+              <div class="stat-value"><%= licence.exempt ? 'Nothing to pay' : licence.stage %></div>
+            </div>
+            <div class="stat">
+              <div class="stat-label">Owed now</div>
+              <div class="stat-value"><%= money(licence.invoices.reduce((s, i) => s + i.amount, 0)) %> <%= currency %></div>
+            </div>
+            <div class="stat">
+              <div class="stat-label">Client's account credit</div>
+              <div class="stat-value"><%= money(creditBalance) %> <%= currency %></div>
+            </div>
+            <div class="stat">
+              <div class="stat-label">Last checked in</div>
+              <div class="stat-value" style="font-size:1rem"><%= project.last_seen_at ? String(project.last_seen_at).slice(0, 16).replace('T', ' ') : 'Never' %></div>
+            </div>
+          </div>
+          <% if (licence.message) { %><p class="muted"><%= licence.message %></p><% } %>
+        </div>
+
+        <div class="card">
+          <h2>What it pays for</h2>
+          <% if (subs.length === 0) { %>
+            <p class="empty-state">No subscriptions.</p>
+          <% } else { %>
+            <div class="table-wrap">
+              <table>
+                <thead><tr><th>Plan</th><th>Amount</th><th>Paid through</th><th>Status</th></tr></thead>
+                <tbody>
+                  <% subs.forEach(({ sub, view }) => { %>
+                    <tr>
+                      <td><a href="/admin/subscriptions/<%= sub.id %>"><%= sub.plan_name %></a></td>
+                      <td><%= money(sub.amount) %> <%= sub.currency %> <%= sub.billing_interval %><%= Number(sub.discount_percent) ? `, ${sub.discount_percent}% off` : '' %></td>
+                      <td><%= sub.paid_through.slice(0, 10) %></td>
+                      <td><span class="badge stage-<%= view.stageClass %>"><%= view.label %></span></td>
+                    </tr>
+                  <% }) %>
+                </tbody>
+              </table>
+            </div>
+          <% } %>
+        </div>
+
+        <div class="card">
+          <h2>Invoices</h2>
+          <% if (invoices.length === 0) { %>
+            <p class="empty-state">No invoices.</p>
+          <% } else { %>
+            <div class="table-wrap">
+              <table>
+                <thead><tr><th>Invoice</th><th>Created</th><th>For</th><th>Amount</th><th>Status</th></tr></thead>
+                <tbody>
+                  <% invoices.forEach(inv => { %>
+                    <tr>
+                      <td><%= inv.invoice_number %></td>
+                      <td><%= String(inv.created_at).slice(0, 10) %></td>
+                      <td><%= inv.description %></td>
+                      <td>
+                        <%= money(inv.amount) %> <%= inv.currency %>
+                        <% if (inv.status === 'pending' && Number(inv.amount_paid) > 0) { %><div class="muted" style="font-size:0.8rem"><%= money(inv.amount_paid) %> paid</div><% } %>
+                        <% if (Number(inv.refunded_amount) > 0) { %><div class="muted" style="font-size:0.8rem"><%= money(inv.refunded_amount) %> refunded</div><% } %>
+                      </td>
+                      <td><%= inv.waived_reason ? 'waived' : inv.status %></td>
+                    </tr>
+                  <% }) %>
+                </tbody>
+              </table>
+            </div>
+          <% } %>
+        </div>
+
+        <div class="card">
+          <h2>Payments</h2>
+          <% if (payments.length === 0) { %>
+            <p class="empty-state">No payments yet.</p>
+          <% } else { %>
+            <div class="table-wrap">
+              <table>
+                <thead><tr><th>Date</th><th>Invoice</th><th>Amount</th><th>How</th></tr></thead>
+                <tbody>
+                  <% payments.forEach(p => { %>
+                    <tr>
+                      <td><%= String(p.paid_at).slice(0, 10) %></td>
+                      <td><%= p.invoice_number %></td>
+                      <td><%= money(p.amount) %></td>
+                      <td><%= { paystack: 'Paystack', manual: 'Recorded by hand', part: 'Part payment', credit: 'Account credit' }[p.via] || p.via %><% if (p.note) { %> <span class="muted">(<%= p.note %>)</span><% } %></td>
+                    </tr>
+                  <% }) %>
+                </tbody>
+              </table>
+            </div>
+          <% } %>
+        </div>
+
+        <div class="card">
+          <h2>History</h2>
+          <% if (events.length === 0) { %>
+            <p class="empty-state">Nothing yet.</p>
+          <% } else { %>
+            <div class="table-wrap">
+              <table>
+                <thead><tr><th>When (UTC)</th><th>Plan</th><th>What</th></tr></thead>
+                <tbody>
+                  <% events.forEach(e => { %>
+                    <tr>
+                      <td><%= String(e.at).slice(0, 16).replace('T', ' ') %></td>
+                      <td><%= e.plan_name %></td>
+                      <td><strong><%= e.kind.replace(/_/g, ' ') %></strong> <span class="muted"><%= e.detail %></span></td>
+                    </tr>
+                  <% }) %>
+                </tbody>
+              </table>
+            </div>
+          <% } %>
+        </div>
+      </div>
+    </main>
+  </div>
+</body>
+</html>

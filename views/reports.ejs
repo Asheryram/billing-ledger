@@ -1,0 +1,162 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Reports | <%= businessName %></title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+  <div class="app-shell">
+    <%- include('partials/sidebar', { active: 'reports' }) %>
+    <main class="app-main">
+      <div class="container">
+        <h1>Reports</h1>
+        <p class="<%= jobHealth.ok ? 'muted' : 'error' %>">Daily job: <%= jobHealth.message %></p>
+
+        <div class="card">
+          <div class="stat-row">
+            <div class="stat">
+              <div class="stat-label">Recurring revenue a month</div>
+              <div class="stat-value"><%= money(mrr) %> <%= currency %></div>
+            </div>
+            <div class="stat">
+              <div class="stat-label">Owed now</div>
+              <div class="stat-value"><%= money(outstanding) %> <%= currency %></div>
+            </div>
+            <div class="stat">
+              <div class="stat-label">Overdue</div>
+              <div class="stat-value"><%= money(buckets.d1_30 + buckets.d31_60 + buckets.d61_90 + buckets.d90) %> <%= currency %></div>
+            </div>
+            <div class="stat">
+              <div class="stat-label">Credit held for clients</div>
+              <div class="stat-value"><%= money(creditHeld) %> <%= currency %></div>
+            </div>
+          </div>
+        </div>
+
+        <div class="card">
+          <h2>How late the money owed is</h2>
+          <div class="table-wrap">
+            <table>
+              <thead><tr><th>Not yet due</th><th>1 to 30 days</th><th>31 to 60 days</th><th>61 to 90 days</th><th>Over 90 days</th></tr></thead>
+              <tbody><tr>
+                <td><%= money(buckets.current) %></td>
+                <td><%= money(buckets.d1_30) %></td>
+                <td><%= money(buckets.d31_60) %></td>
+                <td><%= money(buckets.d61_90) %></td>
+                <td><%= money(buckets.d90) %></td>
+              </tr></tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="card">
+          <h2>Overdue, oldest first</h2>
+          <% if (overdue.length === 0) { %>
+            <p class="empty-state">Nothing is overdue.</p>
+          <% } else { %>
+            <div class="table-wrap">
+              <table>
+                <thead><tr><th>Days late</th><th>Client</th><th>Project</th><th>Invoice</th><th>Owed</th><th></th></tr></thead>
+                <tbody>
+                  <% overdue.forEach(row => { %>
+                    <tr>
+                      <td><strong><%= row.daysLate %></strong></td>
+                      <td><% if (row.invoice.client_id) { %><a href="/admin/clients/<%= row.invoice.client_id %>"><%= row.invoice.client_name %></a><% } else { %><%= row.invoice.client_name %><% } %></td>
+                      <td><% if (row.invoice.project_id) { %><a href="/admin/projects/<%= row.invoice.project_id %>"><%= row.invoice.project_name %></a><% } else { %>-<% } %></td>
+                      <td><%= row.invoice.invoice_number %><div class="muted" style="font-size:0.8rem"><%= row.invoice.description %></div></td>
+                      <td><%= money(row.owed) %> <%= row.invoice.currency %></td>
+                      <td class="muted" style="font-size:0.8rem"><%= row.stage === 'never limits' ? 'Never limits the app' : row.stage ? 'App ' + row.stage : 'Renewal' %></td>
+                    </tr>
+                  <% }) %>
+                </tbody>
+              </table>
+            </div>
+          <% } %>
+        </div>
+
+        <div class="card">
+          <h2>Renewing in the next 30 days</h2>
+          <% if (upcoming.length === 0) { %>
+            <p class="empty-state">Nothing renews in the next 30 days.</p>
+          <% } else { %>
+            <div class="table-wrap">
+              <table>
+                <thead><tr><th>Date</th><th>Client</th><th>Project</th><th>Plan</th><th>Amount</th></tr></thead>
+                <tbody>
+                  <% upcoming.forEach(({ sub, view }) => { %>
+                    <tr>
+                      <td><%= view.dueAt.slice(0, 10) %></td>
+                      <td><%= sub.client_name %></td>
+                      <td><% if (sub.project_id) { %><a href="/admin/projects/<%= sub.project_id %>"><%= sub.project_name %></a><% } %></td>
+                      <td><a href="/admin/subscriptions/<%= sub.id %>"><%= sub.plan_name %></a></td>
+                      <td><%= money(sub.amount) %> <%= sub.currency %><%= Number(sub.discount_percent) ? ` less ${sub.discount_percent}%` : '' %></td>
+                    </tr>
+                  <% }) %>
+                </tbody>
+              </table>
+            </div>
+          <% } %>
+        </div>
+
+        <div class="card">
+          <h2>Collections by month</h2>
+          <div class="table-wrap">
+            <table>
+              <thead><tr><th>Month</th><th>Collected</th><th>Refunded</th><th>Waived</th><th>Net</th></tr></thead>
+              <tbody>
+                <% months.forEach(m => { %>
+                  <tr>
+                    <td><%= m.key %></td>
+                    <td><%= money(m.collected) %></td>
+                    <td><%= money(m.refunded) %></td>
+                    <td><%= money(m.waived) %></td>
+                    <td><strong><%= money(m.collected - m.refunded) %></strong></td>
+                  </tr>
+                <% }) %>
+              </tbody>
+            </table>
+          </div>
+          <p class="muted" style="font-size:0.82rem">Collected counts money that actually arrived, part payments included. Credit used on an invoice is not counted again.</p>
+        </div>
+
+        <div class="card">
+          <h2>Daily job, last runs</h2>
+          <% if (jobRuns.length === 0) { %>
+            <p class="empty-state">It has not run yet.</p>
+          <% } else { %>
+            <div class="table-wrap">
+              <table>
+                <thead><tr><th>Started (UTC)</th><th>Finished</th><th>Result</th></tr></thead>
+                <tbody>
+                  <% jobRuns.forEach(run => { %>
+                    <tr>
+                      <td><%= run.started_at.slice(0, 16).replace('T', ' ') %></td>
+                      <td><%= run.finished_at ? run.finished_at.slice(11, 16) : 'not finished' %></td>
+                      <td><%= run.ok ? 'Fine' : (run.error || 'Problems') %></td>
+                    </tr>
+                  <% }) %>
+                </tbody>
+              </table>
+            </div>
+          <% } %>
+        </div>
+
+        <div class="card">
+          <h2>Download as CSV</h2>
+          <p>
+            <a class="btn-secondary btn-sm" href="/admin/export/invoices.csv">Invoices</a>
+            <a class="btn-secondary btn-sm" href="/admin/export/payments.csv">Payments</a>
+            <a class="btn-secondary btn-sm" href="/admin/export/subscriptions.csv">Subscriptions</a>
+            <a class="btn-secondary btn-sm" href="/admin/export/credit.csv">Account credit</a>
+            <a class="btn-secondary btn-sm" href="/admin/export/transactions.csv">Transactions</a>
+            <a class="btn-secondary btn-sm" href="/admin/export/audit.csv">Audit log</a>
+          </p>
+          <p class="muted" style="font-size:0.82rem">Amounts are in the smallest unit (pesewas): divide by 100.</p>
+        </div>
+      </div>
+    </main>
+  </div>
+</body>
+</html>

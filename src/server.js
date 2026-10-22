@@ -16,6 +16,8 @@ const portalRouter = require('./routes/portal');
 const subscriptionsRouter = require('./routes/subscriptions');
 const licenseRouter = require('./routes/license');
 const cronRouter = require('./routes/cron');
+const reportsRouter = require('./routes/reports');
+const { auditAdminChanges } = require('./audit');
 
 const REQUIRED_ENV = ['PAYSTACK_SECRET_KEY', 'SESSION_SECRET'];
 const missing = REQUIRED_ENV.filter((key) => !process.env[key]);
@@ -98,10 +100,13 @@ app.use(async (req, res, next) => {
 // shortcut into the admin area (that's reached directly at /admin by the one
 // person who already knows it exists).
 app.get('/', (req, res) => res.render('home-public', { businessName: process.env.BUSINESS_NAME || 'Your Business' }));
+// Every change made in the admin area is written to the audit log.
+app.use('/admin', auditAdminChanges);
 app.use('/admin/subscriptions', subscriptionsRouter);
 app.use('/admin/clients', clientsRouter);
 app.use('/admin/transactions', transactionsRouter);
 app.use('/admin/proposals', proposalsRouter);
+app.use('/admin', reportsRouter);
 app.use('/admin', adminRouter);
 app.use('/pay', payRouter);
 app.use('/propose', proposeRouter);

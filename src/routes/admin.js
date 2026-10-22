@@ -199,7 +199,9 @@ router.post('/invoices', requireAdmin, async (req, res) => {
     const n = parseInt(value, 10);
     return Number.isFinite(n) && n >= 0 && n <= 365 ? n : fallback;
   };
-  const grace = days(graceDays, 7);
+  // Blank timings take the project's billing settings, or 7 and 30.
+  const projectRow = projectId ? await db.getProject(projectId) : null;
+  const grace = days(graceDays, projectRow?.default_grace_days ?? 7);
 
   const invoice = await db.createInvoice({
     clientId: clientRecord.id,
@@ -212,7 +214,7 @@ router.post('/invoices', requireAdmin, async (req, res) => {
     dueDate: due ? due.toISOString() : null,
     pausesProject: blocks,
     graceDays: due ? grace : null,
-    suspendAfterDays: due ? Math.max(grace, days(suspendAfterDays, 30)) : null,
+    suspendAfterDays: due ? Math.max(grace, days(suspendAfterDays, projectRow?.default_suspend_after_days ?? 30)) : null,
   });
   // Any account credit the client has pays this first.
   await applyAccountCredit(invoice, { base: baseUrl(req) });

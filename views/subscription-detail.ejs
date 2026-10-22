@@ -104,6 +104,59 @@ LICENSE_PUBLIC_KEY=<%= publicKey %></pre>
             </div>
           </details>
 
+          <% if (sub.ends_at || sub.mode === 'canceled') { %>
+            <details class="edit-project" open>
+              <summary>Reactivate</summary>
+              <div class="edit-form">
+                <p class="muted"><% if (sub.ends_at) { %>Cancelled: it ends (or ended) on <%= sub.ends_at.slice(0, 10) %>, and then <%= sub.end_effect === 'pause' ? 'the app pauses' : 'it stops counting' %>.<% } else { %>Cancelled.<% } %> Bring it back from a date it is already paid up to, or bill it from today.</p>
+                <form method="POST" action="/admin/subscriptions/<%= sub.id %>/reactivate">
+                  <label>Paid up to (leave blank to bill from today)
+                    <input type="date" name="paidThrough">
+                  </label>
+                  <label style="display:flex;gap:8px;align-items:center">
+                    <input type="checkbox" name="billNow" value="1" style="width:auto">
+                    Invoice the next period now
+                  </label>
+                  <label>Reactivation fee (<%= currency %>, optional)
+                    <input type="number" name="fee" min="0" step="0.01">
+                  </label>
+                  <label>Reason
+                    <input type="text" name="reason" required>
+                  </label>
+                  <button type="submit" class="btn-sm">Reactivate</button>
+                </form>
+              </div>
+            </details>
+          <% } else { %>
+            <details class="edit-project">
+              <summary>Cancel</summary>
+              <div class="edit-form">
+                <p class="muted">No more renewal invoices. Choose when it ends and what happens to the app then.</p>
+                <form method="POST" action="/admin/subscriptions/<%= sub.id %>/cancel" onsubmit="return confirm('Cancel this subscription?')">
+                  <label>Ends
+                    <select name="when">
+                      <option value="term_end">When the paid time runs out (<%= view.dueAt.slice(0, 10) %>)</option>
+                      <option value="now">Now</option>
+                    </select>
+                  </label>
+                  <label>Then
+                    <select name="effect">
+                      <option value="release">It stops counting: the app keeps running (a service they no longer need)</option>
+                      <option value="pause">The app pauses (the app itself is cancelled)</option>
+                    </select>
+                  </label>
+                  <label>Final invoice (<%= currency %>, optional)
+                    <input type="number" name="finalAmount" min="0" step="0.01">
+                  </label>
+                  <label>Reason
+                    <input type="text" name="reason" required>
+                  </label>
+                  <button type="submit" class="btn-danger btn-sm">Cancel subscription</button>
+                </form>
+              </div>
+            </details>
+          <% } %>
+
           <details class="edit-project">
             <summary>Bill several periods upfront</summary>
             <div class="edit-form">

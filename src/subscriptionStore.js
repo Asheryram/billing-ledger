@@ -25,6 +25,8 @@ const EDITABLE = new Set([
   'note',
   'last_stage',
   'discount_percent',
+  'ends_at',
+  'end_effect',
 ]);
 
 const LIST_SQL = `
@@ -37,6 +39,7 @@ const LIST_SQL = `
          p.last_seen_at AS project_last_seen_at,
          p.last_seen_version AS project_last_seen_version,
          p.last_seen_stage AS project_last_seen_stage,
+         p.billing_emails AS project_billing_emails,
          (SELECT i.id FROM invoices i
            WHERE i.subscription_id = s.id AND i.status = 'pending'
            ORDER BY i.created_at DESC LIMIT 1) AS open_invoice_id

@@ -62,6 +62,15 @@ router.post('/paystack', express.raw({ type: '*/*' }), async (req, res) => {
     return res.sendStatus(200);
   } catch (err) {
     console.error('Webhook processing failed:', err.message);
+    // Paystack will retry, but a human should know a payment is stuck.
+    try {
+      await sendAdminEmail({
+        subject: 'A Paystack payment could not be recorded',
+        text: `Processing a Paystack webhook failed: ${err.message}. Paystack will retry it, and the daily job checks pending payments too. If this repeats, check the logs.`,
+      });
+    } catch (mailErr) {
+      console.error('Could not email the admin about it:', mailErr.message);
+    }
     return res.sendStatus(500);
   }
 });

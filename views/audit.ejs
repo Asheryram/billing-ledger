@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Audit log | <%= businessName %></title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+  <div class="app-shell">
+    <%- include('partials/sidebar', { active: 'audit' }) %>
+    <main class="app-main">
+      <div class="container">
+        <h1>Audit log</h1>
+        <p class="muted">Every change made in this admin area, newest first: when, from where, what was sent and whether it worked. Passwords and keys are never stored. <a href="/admin/export/audit.csv">Download all as CSV</a>.</p>
+        <div class="card">
+          <% if (entries.length === 0) { %>
+            <p class="empty-state">Nothing recorded yet.</p>
+          <% } else { %>
+            <div class="table-wrap">
+              <table>
+                <thead><tr><th>When (UTC)</th><th>Who</th><th>From</th><th>Action</th><th>Result</th><th>Details</th></tr></thead>
+                <tbody>
+                  <% entries.forEach(e => { %>
+                    <tr>
+                      <td style="white-space:nowrap"><%= String(e.at).slice(0, 19).replace('T', ' ') %></td>
+                      <td><%= e.actor %></td>
+                      <td class="muted"><%= e.ip || '' %></td>
+                      <td><code><%= e.path %></code></td>
+                      <td><%= e.status >= 400 ? 'failed (' + e.status + ')' : 'ok' %></td>
+                      <td class="muted" style="font-size:0.8rem;max-width:420px;word-break:break-word"><%= e.detail || '' %></td>
+                    </tr>
+                  <% }) %>
+                </tbody>
+              </table>
+            </div>
+          <% } %>
+        </div>
+      </div>
+    </main>
+  </div>
+</body>
+</html>

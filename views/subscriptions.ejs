@@ -22,6 +22,9 @@
         <% if (!cronConfigured) { %>
           <p class="error"><code>CRON_SECRET</code> is not set, so the daily job (invoices, reminders, stage changes) cannot run on its own. You can still run it by hand below.</p>
         <% } %>
+        <% if (typeof jobHealth !== 'undefined' && jobHealth) { %>
+          <p class="<%= jobHealth.ok ? 'muted' : 'error' %>" style="<%= jobHealth.ok ? 'margin:0 0 12px' : '' %>">Daily job: <%= jobHealth.message %></p>
+        <% } %>
 
         <div class="card">
           <div class="stat-row">
@@ -172,14 +175,15 @@
               <label>Paid through (the date their current payment runs out)
                 <input type="date" name="paidThrough" value="<%= today %>" required>
               </label>
+              <p class="muted" style="font-size:0.82rem;margin:4px 0">Leave the three timings below blank to use the project's billing settings (or 7, 30 and 14).</p>
               <label>Grace days (everything keeps working)
-                <input type="number" name="graceDays" value="7" min="0" max="90" required>
+                <input type="number" name="graceDays" min="0" max="90" placeholder="project default">
               </label>
               <label>Suspend after (days past due)
-                <input type="number" name="suspendAfterDays" value="30" min="0" max="365" required>
+                <input type="number" name="suspendAfterDays" min="0" max="365" placeholder="project default">
               </label>
               <label>Invoice this many days before it renews
-                <input type="number" name="invoiceLeadDays" value="14" min="0" max="60" required>
+                <input type="number" name="invoiceLeadDays" min="0" max="60" placeholder="project default">
               </label>
               <label style="flex-direction:row;align-items:center;gap:8px">
                 <input type="checkbox" name="autoInvoice" checked style="width:auto">

@@ -148,6 +148,28 @@ LICENSE_PUBLIC_KEY=<%= publicKey %></pre>
                     </form>
                   </div>
                 </details>
+                <details class="edit-project">
+                  <summary>Billing settings</summary>
+                  <div class="edit-form">
+                    <p class="muted">The timings new subscriptions and one-time items for this project start with (leave blank for 7, 30 and 14), and who else gets its billing emails.</p>
+                    <form method="POST" action="/admin/clients/<%= clientRecord.id %>/projects/<%= p.id %>/billing">
+                      <label>Grace days
+                        <input type="number" name="graceDays" min="0" max="90" value="<%= p.default_grace_days ?? '' %>" placeholder="7">
+                      </label>
+                      <label>Fully paused after (days past due)
+                        <input type="number" name="suspendAfterDays" min="0" max="365" value="<%= p.default_suspend_after_days ?? '' %>" placeholder="30">
+                      </label>
+                      <label>Invoice this many days before renewal
+                        <input type="number" name="invoiceLeadDays" min="0" max="60" value="<%= p.default_invoice_lead_days ?? '' %>" placeholder="14">
+                      </label>
+                      <label>Also send billing emails to
+                        <input type="text" name="billingEmails" value="<%= p.billing_emails || '' %>" placeholder="accounts@client.com, cfo@client.com">
+                      </label>
+                      <button type="submit" class="btn-sm">Save billing settings</button>
+                    </form>
+                  </div>
+                </details>
+                <p style="margin:8px 0 0;font-size:0.85rem"><a href="/admin/projects/<%= p.id %>">Full billing history &#8594;</a></p>
               </div>
             <% }) %>
           <% } %>
