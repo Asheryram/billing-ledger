@@ -248,7 +248,7 @@ test('reports, project history, exports and the audit log are admin only, and ch
   assert.ok(failedLogin, 'a failed login is recorded');
   assert.equal(failedLogin.detail, null, 'never the password');
   const billing = audit.find((e) => e.path.endsWith('/billing'));
-  assert.equal(billing.actor, 'admin');
+  assert.equal(billing.actor, 'owner');
   assert.match(billing.detail, /ops@client.com/);
   const page = await request('GET', '/admin/audit');
   assert.match(await page.text(), /\/billing/);

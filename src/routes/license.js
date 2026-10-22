@@ -4,6 +4,10 @@ const store = require('../subscriptionStore');
 const service = require('../subscriptions');
 const { loadPrivateKey, signToken } = require('../licensing/token');
 const { baseUrl } = require('../baseUrl');
+const { rateLimit } = require('../rateLimit');
+
+// An app checks in about once an hour; this is far above that, and only stops a flood.
+router.use(rateLimit({ windowMs: 60 * 1000, max: 60, key: (req) => `${req.ip} ${req.path}` }));
 
 // What a client app asks, over and over: "what is my status?". The answer is a
 // signed token, so the client can check it came from here and wasn't edited,

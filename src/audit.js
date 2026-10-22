@@ -20,7 +20,7 @@ function auditAdminChanges(req, res, next) {
   const detail = cleanBody(req.body);
   res.on('finish', () => {
     // A failed login is recorded too: that is exactly what an audit log is for.
-    const actor = req.session && req.session.isAdmin ? 'admin' : 'anonymous';
+    const actor = req.session && req.session.isAdmin ? req.session.actor || 'owner' : 'anonymous';
     db.addAudit({
       actor,
       ip: req.ip,

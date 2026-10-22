@@ -276,6 +276,8 @@ function buildProjectLicensePayload(project, aggregate, { clientName, now, ttlHo
       trialUntil: sub.trial_until || null,
     })),
     invoices: openInvoices,
+    // What the app shows the public while paused, in the client's own words (may be empty).
+    publicNotice: project.public_notice || '',
     payUrl,
     issuedAt: issuedAt.toISOString(),
     expiresAt: new Date(issuedAt.getTime() + ttlHours * 3600000).toISOString(),

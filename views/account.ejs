@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Account | <%= businessName %></title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+  <div class="app-shell">
+    <%- include('partials/sidebar', { active: 'account' }) %>
+    <main class="app-main">
+      <div class="container">
+        <h1>Account and sign-in</h1>
+        <p class="muted">Signed in as <strong><%= account.kind === 'owner' ? 'the owner' : account.email %></strong>, role <strong><%= role %></strong>.</p>
+        <% if (msg) { %><p class="notice"><%= msg %></p><% } %>
+        <% if (err) { %><p class="error"><%= err %></p><% } %>
+
+        <div class="card">
+          <h2>Two-factor sign-in</h2>
+          <% if (account.secret) { %>
+            <p>On. Each sign-in asks for a code from your authenticator app as well as your password.</p>
+            <details class="edit-project">
+              <summary>Turn it off</summary>
+              <div class="edit-form">
+                <form method="POST" action="/admin/account/2fa/off" onsubmit="return confirm('Turn off two-factor sign-in?')">
+                  <label>A current code from your app
+                    <input type="text" name="code" inputmode="numeric" autocomplete="one-time-code" required>
+                  </label>
+                  <button type="submit" class="btn-danger btn-sm">Turn off</button>
+                </form>
+              </div>
+            </details>
+          <% } else if (setup) { %>
+            <p>In your authenticator app (Google Authenticator, Microsoft Authenticator, 1Password, Authy), add an account and enter this key:</p>
+            <pre class="code-block"><%= setup.secret.replace(/(.{4})/g, '$1 ').trim() %></pre>
+            <p class="muted" style="font-size:0.85rem">Or, on the phone itself, open <a href="<%= setup.url %>">this link</a>. Time based, 6 digits.</p>
+            <form method="POST" action="/admin/account/2fa/confirm">
+              <label>Then type the code it shows, to confirm
+                <input type="text" name="code" inputmode="numeric" autocomplete="one-time-code" required autofocus>
+              </label>
+              <button type="submit" class="btn-sm">Turn on</button>
+            </form>
+          <% } else { %>
+            <p>Off. Turn it on so a stolen password alone cannot get anyone in.</p>
+            <form method="POST" action="/admin/account/2fa/start">
+              <button type="submit" class="btn-sm">Set up two-factor sign-in</button>
+            </form>
+          <% } %>
+        </div>
+
+        <div class="card">
+          <h2>Change your password</h2>
+          <form method="POST" action="/admin/account/password">
+            <label>Current password
+              <input type="password" name="current" required autocomplete="current-password">
+            </label>
+            <label>New password (at least 10 characters)
+              <input type="password" name="password" minlength="10" required autocomplete="new-password">
+            </label>
+            <label>New password again
+              <input type="password" name="confirmPassword" minlength="10" required autocomplete="new-password">
+            </label>
+            <button type="submit" class="btn-sm">Change password</button>
+          </form>
+        </div>
+      </div>
+    </main>
+  </div>
+</body>
+</html>

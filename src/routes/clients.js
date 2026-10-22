@@ -128,6 +128,11 @@ router.post('/:id/projects/:projectId/billing', async (req, res) => {
   const grace = inRange(req.body.graceDays, 90);
   let suspend = inRange(req.body.suspendAfterDays, 365);
   if (grace !== null && suspend !== null && suspend < grace) suspend = grace;
+  await db.updateProjectMessages(project.id, {
+    smsNumbers: req.body.smsNumbers,
+    noticeNote: req.body.noticeNote,
+    publicNotice: req.body.publicNotice,
+  });
   await db.updateProjectBilling(project.id, {
     graceDays: grace,
     suspendAfterDays: suspend,

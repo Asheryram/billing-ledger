@@ -16,6 +16,7 @@ const {
 } = require('../subscriptions');
 const { parseDateInput, addMonths } = require('../licensing/time');
 const subscriptionStore = require('../subscriptionStore');
+const { signIn } = require('./access');
 
 function viewVars(extra = {}) {
   return {
@@ -50,18 +51,35 @@ router.post('/login', async (req, res) => {
   }
   await db.recordLoginAttempt(req.ip);
 
+  // With an email: one of the people the owner added. Without: the owner's own password.
   const { password } = req.body;
-  const hash = await db.getAdminPasswordHash();
-
-  if (password && verifyPassword(password, hash)) {
-    req.session.isAdmin = true;
-    sendAdminEmail({
-      subject: 'New admin login',
-      text: `Your admin panel was just logged into from IP ${req.ip}.`,
-    });
-    return res.redirect('/admin');
+  const email = (req.body.email || '').trim();
+  let identity = null;
+  let secret = null;
+  if (email) {
+    const user = await db.getAdminUserByEmail(email);
+    if (user && !user.disabled && password && verifyPassword(password, user.password_hash)) {
+      identity = { kind: 'user', id: user.id, role: user.role, actor: user.email };
+      secret = user.totp_secret;
+    }
+  } else if (password && verifyPassword(password, await db.getAdminPasswordHash())) {
+    identity = { kind: 'owner', id: null, role: 'owner', actor: 'owner' };
+    secret = (await db.getOwnerSecurity()).totp_secret;
   }
-  res.render('login', viewVars({ error: 'Incorrect password', notice: null }));
+
+  if (!identity) return res.render('login', viewVars({ error: 'Incorrect email or password', notice: null }));
+
+  // Two-factor sign-in on: the password alone is not enough, a code from the app comes next.
+  if (secret) {
+    req.session = { pending2fa: { ...identity, at: Date.now() } };
+    return res.redirect('/admin/login/2fa');
+  }
+  signIn(req, identity);
+  sendAdminEmail({
+    subject: 'New admin login',
+    text: `${identity.actor} signed in to the admin panel from IP ${req.ip}.`,
+  });
+  return res.redirect('/admin');
 });
 
 router.post('/logout', (req, res) => {

@@ -182,6 +182,40 @@ It is safe to run twice, to overlap itself, or to miss a day.
 - **Part payment:** on an unpaid invoice, *Part payment* records money received outside Paystack. The invoice stays open, and so does anything it holds back, until the rest arrives. The pay link then charges only what is left, the client gets a receipt each time, and income adds up to the invoice exactly. An amount that covers the whole balance is recorded as a full payment.
 - **Waive:** lets an unpaid invoice go, with a reason that is kept on it. A waived renewal moves its subscription on by exactly the period it was for, however late it is waived. A waived invoice is never counted as income.
 - **Receipts:** every payment, whole or part, sends the client a receipt.
+- **Installments:** a one-time item can be split into equal monthly parts, each with its own due date.
+
+### Credit, refunds and discounts
+
+- **Overpayment:** recording more than is owed settles the invoice and keeps the rest as the client's account credit. Credit pays new invoices automatically, oldest first, and is never counted as income twice.
+- **Give credit** (client page): a goodwill credit note, with a reason.
+- **Refund** (a paid invoice): through Paystack, or recorded after refunding by hand. A full refund of a renewal takes back the time it bought.
+- **Upfront** (subscription page): one invoice for several periods, with an optional discount. **Standing discount**: a percentage off every renewal. **Extra charges**: usage or add-ons that go on the next renewal once.
+
+### Cancelling, pausing and moving
+
+- **Cancel** at term end or now. Then it either stops counting (a service no longer needed) or pauses the app (the app itself ended). Optional final invoice. **Reactivate** brings it back.
+- **Pause until a date:** nothing billed or limited meanwhile; time already paid for is kept for afterwards; it resumes on its own.
+- **Free trial days** on a new subscription. **Move a project** to another client from its history page: subscriptions and unpaid invoices go with it.
+
+### Per project
+
+On the client page, *Billing settings* for each project: default grace, suspend and invoice-lead days for new items; extra people who get its billing emails; numbers for text or WhatsApp reminders (once something is overdue, when SMS is set up); a note added to its billing emails; and a short notice its app shows the public while paused. *Full billing history* shows everything on one page.
+
+### Running it
+
+- **Reports:** recurring revenue, how late the money owed is, overdue across all clients, renewals in the next 30 days, collections by month, and CSV downloads of everything.
+- **Audit log:** every change made in the admin area, by whom, from where.
+- **People:** the owner can add people with a role. *Finance* does all billing work but not people; *viewer* looks and changes nothing. They sign in with their email; the owner signs in with the original password and no email.
+- **Two-factor sign-in:** under *Account and sign-in*, with any authenticator app.
+- **Daily job health:** each run is recorded; the screens say if it stopped running. An urgent email goes out when a project is paused, and the daily summary lists apps that stopped checking in.
+- **Optional settings** (see `.env.example`): other currencies, tax, quiet hours and text or WhatsApp providers.
+
+### Rotating the signing key
+
+1. `npm run license:keygen` for a new pair.
+2. Add the new public key to every client app *next to* the old one: `LICENSE_PUBLIC_KEY=<old>,<new>`. Deploy them.
+3. Put the new private key in this app's `LICENSE_PRIVATE_KEY`. Deploy.
+4. A day later (licences last 24 hours), remove the old public key from the client apps.
 
 ### Safety notes
 

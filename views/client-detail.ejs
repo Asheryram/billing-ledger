@@ -165,6 +165,15 @@ LICENSE_PUBLIC_KEY=<%= publicKey %></pre>
                       <label>Also send billing emails to
                         <input type="text" name="billingEmails" value="<%= p.billing_emails || '' %>" placeholder="accounts@client.com, cfo@client.com">
                       </label>
+                      <label>Text or WhatsApp reminders to (once something is overdue; needs SMS set up)
+                        <input type="text" name="smsNumbers" value="<%= p.sms_numbers || '' %>" placeholder="+233241234567">
+                      </label>
+                      <label>A note added to every billing email for this project
+                        <input type="text" name="noticeNote" value="<%= p.notice_note || '' %>" placeholder="e.g. Bank transfer: GCB 1234567, ref your invoice number">
+                      </label>
+                      <label>What the app tells the public while it is paused
+                        <input type="text" name="publicNotice" value="<%= p.public_notice || '' %>" placeholder="e.g. We are updating our service and will be back shortly.">
+                      </label>
                       <button type="submit" class="btn-sm">Save billing settings</button>
                     </form>
                   </div>

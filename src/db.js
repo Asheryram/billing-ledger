@@ -306,6 +306,14 @@ async function init() {
     'ALTER TABLE subscriptions ADD COLUMN trial_until TEXT',
     'ALTER TABLE subscriptions ADD COLUMN paused_at TEXT',
     'ALTER TABLE subscriptions ADD COLUMN pause_until TEXT',
+    // Two-factor sign-in for the owner account (the original single password).
+    'ALTER TABLE admin_credentials ADD COLUMN totp_secret TEXT',
+    'ALTER TABLE admin_credentials ADD COLUMN totp_last_counter INTEGER',
+    // Per project: numbers for text or WhatsApp reminders, a note added to its billing
+    // emails, and a short notice its app shows the public while it is paused.
+    'ALTER TABLE projects ADD COLUMN sms_numbers TEXT',
+    'ALTER TABLE projects ADD COLUMN notice_note TEXT',
+    'ALTER TABLE projects ADD COLUMN public_notice TEXT',
   ]) {
     try {
       await client.execute(stmt);
@@ -349,6 +357,22 @@ async function init() {
       reference TEXT,
       note TEXT,
       paid_at TEXT NOT NULL
+    )
+  `);
+
+  // People who can sign in to the admin area besides the owner, each with a role:
+  // owner (everything), finance (billing work, not people or settings), viewer (read only).
+  await client.execute(`
+    CREATE TABLE IF NOT EXISTS admin_users (
+      id TEXT PRIMARY KEY,
+      email TEXT NOT NULL UNIQUE,
+      name TEXT NOT NULL,
+      role TEXT NOT NULL,
+      password_hash TEXT NOT NULL,
+      totp_secret TEXT,
+      totp_last_counter INTEGER,
+      disabled INTEGER NOT NULL DEFAULT 0,
+      created_at TEXT NOT NULL
     )
   `);
 
@@ -1151,6 +1175,82 @@ async function removeUnbilledCharge(id) {
   await client.execute({ sql: 'DELETE FROM subscription_charges WHERE id = ? AND invoice_id IS NULL', args: [id] });
 }
 
+// The owner's two-factor settings (the owner signs in with the original single password).
+async function getOwnerSecurity() {
+  const result = await client.execute('SELECT totp_secret, totp_last_counter FROM admin_credentials WHERE id = 1');
+  return result.rows[0] || { totp_secret: null, totp_last_counter: null };
+}
+
+async function setOwnerTotp(secret) {
+  await client.execute({ sql: 'UPDATE admin_credentials SET totp_secret = ?, totp_last_counter = NULL WHERE id = 1', args: [secret] });
+}
+
+async function setOwnerTotpCounter(counter) {
+  await client.execute({ sql: 'UPDATE admin_credentials SET totp_last_counter = ? WHERE id = 1', args: [counter] });
+}
+
+const ADMIN_ROLES = ['owner', 'finance', 'viewer'];
+
+async function createAdminUser({ email, name, role, passwordHash }) {
+  const cleanEmail = String(email || '').trim().toLowerCase();
+  if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(cleanEmail)) throw new Error('Enter a valid email address.');
+  if (!ADMIN_ROLES.includes(role)) throw new Error('Choose a role.');
+  const id = generateId();
+  try {
+    await client.execute({
+      sql: 'INSERT INTO admin_users (id, email, name, role, password_hash, created_at) VALUES (?, ?, ?, ?, ?, ?)',
+      args: [id, cleanEmail, String(name || '').trim() || cleanEmail, role, passwordHash, new Date().toISOString()],
+    });
+  } catch (err) {
+    if (/UNIQUE/i.test(err.message)) throw new Error('Someone already signs in with that email.');
+    throw err;
+  }
+  return getAdminUser(id);
+}
+
+async function getAdminUser(id) {
+  const result = await client.execute({ sql: 'SELECT * FROM admin_users WHERE id = ?', args: [id] });
+  return result.rows[0];
+}
+
+async function getAdminUserByEmail(email) {
+  const result = await client.execute({ sql: 'SELECT * FROM admin_users WHERE email = ?', args: [String(email || '').trim().toLowerCase()] });
+  return result.rows[0];
+}
+
+async function listAdminUsers() {
+  const result = await client.execute('SELECT * FROM admin_users ORDER BY created_at');
+  return result.rows;
+}
+
+async function updateAdminUser(id, { role, disabled }) {
+  if (role !== undefined && !ADMIN_ROLES.includes(role)) throw new Error('Choose a role.');
+  if (role !== undefined) await client.execute({ sql: 'UPDATE admin_users SET role = ? WHERE id = ?', args: [role, id] });
+  if (disabled !== undefined) await client.execute({ sql: 'UPDATE admin_users SET disabled = ? WHERE id = ?', args: [disabled ? 1 : 0, id] });
+}
+
+async function setAdminUserPassword(id, passwordHash) {
+  await client.execute({ sql: 'UPDATE admin_users SET password_hash = ? WHERE id = ?', args: [passwordHash, id] });
+}
+
+async function setAdminUserTotp(id, secret) {
+  await client.execute({ sql: 'UPDATE admin_users SET totp_secret = ?, totp_last_counter = NULL WHERE id = ?', args: [secret, id] });
+}
+
+async function setAdminUserTotpCounter(id, counter) {
+  await client.execute({ sql: 'UPDATE admin_users SET totp_last_counter = ? WHERE id = ?', args: [counter, id] });
+}
+
+// How a project talks to its client: text or WhatsApp numbers, a note on its billing emails,
+// and what its app shows the public while paused.
+async function updateProjectMessages(id, { smsNumbers, noticeNote, publicNotice }) {
+  const clean = (value, max) => (String(value || '').trim().slice(0, max) || null);
+  await client.execute({
+    sql: 'UPDATE projects SET sms_numbers = ?, notice_note = ?, public_notice = ? WHERE id = ?',
+    args: [clean(smsNumbers, 300), clean(noticeNote, 500), clean(publicNotice, 300), id],
+  });
+}
+
 async function updateProjectBilling(id, { graceDays, suspendAfterDays, invoiceLeadDays, billingEmails }) {
   const n = (value) => (value === null || value === undefined || value === '' ? null : Number(value));
   const emails = String(billingEmails || '')
@@ -1665,6 +1765,19 @@ module.exports = {
   markPaid,
   markPaidManually,
   updateProjectBilling,
+  updateProjectMessages,
+  getOwnerSecurity,
+  setOwnerTotp,
+  setOwnerTotpCounter,
+  ADMIN_ROLES,
+  createAdminUser,
+  getAdminUser,
+  getAdminUserByEmail,
+  listAdminUsers,
+  updateAdminUser,
+  setAdminUserPassword,
+  setAdminUserTotp,
+  setAdminUserTotpCounter,
   moveProject,
   taxFor,
   supportedCurrencies,

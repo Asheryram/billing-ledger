@@ -10,6 +10,7 @@ const db = require('./db');
 const store = require('./subscriptionStore');
 const paystack = require('./paystack');
 const mailer = require('./mailer');
+const sms = require('./sms');
 const {
   computeStage,
   currentNotice,
@@ -29,6 +30,7 @@ function realDeps(overrides = {}) {
   return {
     verifyTransaction: paystack.verifyTransaction,
     refundTransaction: paystack.refundTransaction,
+    sendSms: sms.sendSms,
     sendEmail: mailer.sendEmail,
     sendAdminEmail: mailer.sendAdminEmail,
     ...overrides,
@@ -84,7 +86,37 @@ function noticeEmail(kind, { sub, info, invoice, base }) {
     ],
   };
   const [subject, body] = messages[kind];
-  return { subject, text: `Hello ${sub.client_name},\n\n${body}${sign}` };
+  // A note the project wants on all its billing emails (who to call, how to pay by bank).
+  const note = sub.project_notice_note ? `\n\n${sub.project_notice_note}` : '';
+  return { subject, text: `Hello ${sub.client_name},\n\n${body}${note}${sign}` };
+}
+
+// The short text version of the reminders that matter: only once something is overdue.
+const SMS_KINDS = ['overdue', 'grace_final', 'restricted', 'suspended'];
+function noticeSms(kind, { name, amount, currency, payLink }) {
+  const pay = payLink ? ` Pay: ${payLink}` : '';
+  const text = {
+    overdue: `${name}: payment of ${amount} ${currency} is overdue.${pay}`,
+    grace_final: `${name}: last day before new sales pause. ${amount} ${currency} is due.${pay}`,
+    restricted: `${name}: new sales are paused until ${amount} ${currency} is paid.${pay}`,
+    suspended: `${name}: your app is paused until ${amount} ${currency} is paid.${pay}`,
+  }[kind];
+  return `${text} - ${businessName()}`;
+}
+
+// Quiet hours (QUIET_HOURS="21-7" in BUSINESS_TIMEZONE, e.g. Africa/Accra): reminders that
+// would go out at night wait for the next run instead.
+function inQuietHours(now = new Date()) {
+  const match = /^(\d{1,2})-(\d{1,2})$/.exec(String(process.env.QUIET_HOURS || '').trim());
+  if (!match) return false;
+  const [from, to] = [Number(match[1]), Number(match[2])];
+  let hour;
+  try {
+    hour = Number(new Intl.DateTimeFormat('en-GB', { hour: 'numeric', hourCycle: 'h23', timeZone: process.env.BUSINESS_TIMEZONE || 'UTC' }).format(toDate(now)));
+  } catch (err) {
+    hour = toDate(now).getUTCHours();
+  }
+  return from > to ? hour >= from || hour < to : hour >= from && hour < to;
 }
 
 // Reminders for a one-time item. Only an item allowed to limit the project ever says
@@ -521,6 +553,7 @@ async function runDaily({ now = new Date(), base, dryRun = false, deps } = {}) {
     silentApps: [],
     errors: [],
   };
+  const quiet = !dryRun && inQuietHours(now);
 
   if (!dryRun) {
     // 1. A client may have paid at Paystack while our webhook never arrived.
@@ -585,6 +618,10 @@ async function runDaily({ now = new Date(), base, dryRun = false, deps } = {}) {
 
       const kind = currentNotice(sub, info, now);
       if (!kind) continue;
+      if (quiet) {
+        summary.notices.push(`${label}: ${kind} (held for quiet hours)`);
+        continue;
+      }
       if (dryRun) {
         summary.notices.push(`${label}: ${kind} (would send)`);
         continue;
@@ -594,6 +631,14 @@ async function runDaily({ now = new Date(), base, dryRun = false, deps } = {}) {
 
       const invoice = created && !created.dryRun ? created : sub.open_invoice_id ? await db.getInvoice(sub.open_invoice_id) : null;
       const sent = await d.sendEmail({ to: subRecipients(sub), ...noticeEmail(kind, { sub, info, invoice, base }) });
+      if (sent && SMS_KINDS.includes(kind) && sub.project_sms_numbers) {
+        const owed = invoice ? balanceOf(invoice) : sub.amount;
+        const texted = await d.sendSms({
+          to: sub.project_sms_numbers,
+          message: noticeSms(kind, { name: sub.plan_name, amount: money(owed), currency: sub.currency, payLink: invoice ? link(base, `/pay/${invoice.id}`) : null }),
+        });
+        if (texted) await store.addEvent(sub.id, 'sms_sent', kind);
+      }
       if (sent) {
         summary.notices.push(`${label}: ${kind}`);
         await store.addEvent(sub.id, 'notice_sent', kind);
@@ -613,6 +658,10 @@ async function runDaily({ now = new Date(), base, dryRun = false, deps } = {}) {
       const info = computeStage(oneTimeAsSubscription(invoice), now);
       let kind = currentNotice({}, info, now);
       if (!kind) continue;
+      if (quiet) {
+        summary.notices.push(`${label}: ${kind} (held for quiet hours)`);
+        continue;
+      }
       if (!isBlockingOneTime(invoice) && ['grace_final', 'restricted', 'suspended'].includes(kind)) kind = 'overdue';
       if (dryRun) {
         summary.notices.push(`${label}: ${kind} (would send)`);
@@ -620,7 +669,15 @@ async function runDaily({ now = new Date(), base, dryRun = false, deps } = {}) {
       }
       if (!(await db.claimInvoiceNotice(invoice.id, kind, toDate(now)))) continue;
       const project = invoice.project_id ? await db.getProject(invoice.project_id) : null;
-      const sent = await d.sendEmail({ to: recipients(invoice.client_email, project && project.billing_emails), ...oneTimeNoticeEmail(kind, { invoice, info, base }) });
+      const email = oneTimeNoticeEmail(kind, { invoice, info, base });
+      if (project && project.notice_note) email.text = email.text.replace(/\n\n([^\n]*)$/, `\n\n${project.notice_note}\n\n$1`);
+      const sent = await d.sendEmail({ to: recipients(invoice.client_email, project && project.billing_emails), ...email });
+      if (sent && SMS_KINDS.includes(kind) && project && project.sms_numbers && isBlockingOneTime(invoice)) {
+        await d.sendSms({
+          to: project.sms_numbers,
+          message: noticeSms(kind, { name: invoice.description || invoice.invoice_number, amount: money(balanceOf(invoice)), currency: invoice.currency, payLink: link(base, `/pay/${invoice.id}`) }),
+        });
+      }
       if (sent) summary.notices.push(`${label}: ${kind}`);
       else await db.releaseInvoiceNotice(invoice.id, kind);
     } catch (err) {
@@ -851,6 +908,8 @@ module.exports = {
   pauseSubscription,
   resumeSubscription,
   recipients,
+  inQuietHours,
+  noticeSms,
   licensePayload,
   describe,
 };
