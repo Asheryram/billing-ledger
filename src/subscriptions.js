@@ -10,7 +10,15 @@ const db = require('./db');
 const store = require('./subscriptionStore');
 const paystack = require('./paystack');
 const mailer = require('./mailer');
-const { computeStage, currentNotice, aggregateProject, buildProjectLicensePayload } = require('./licensing/stage');
+const {
+  computeStage,
+  currentNotice,
+  aggregateProject,
+  buildProjectLicensePayload,
+  balanceOf,
+  isBlockingOneTime,
+  oneTimeAsSubscription,
+} = require('./licensing/stage');
 const { addInterval, addDays, isoDate, toDate } = require('./licensing/time');
 
 const money = (amount) => (amount / 100).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
@@ -68,6 +76,57 @@ function noticeEmail(kind, { sub, info, invoice, base }) {
   };
   const [subject, body] = messages[kind];
   return { subject, text: `Hello ${sub.client_name},\n\n${body}${sign}` };
+}
+
+// Reminders for a one-time item. Only an item allowed to limit the project ever says
+// that anything will be paused; any other one only ever says it is due or overdue.
+function oneTimeNoticeEmail(kind, { invoice, info, base }) {
+  const what = invoice.description || invoice.invoice_number;
+  const amount = `${money(balanceOf(invoice))} ${invoice.currency}`;
+  const due = isoDate(info.dueAt);
+  const graceEnd = isoDate(info.graceEndsAt);
+  const payLink = link(base, `/pay/${invoice.id}`);
+  const pay = payLink ? `\n\nPay here: ${payLink}` : '';
+  const sign = `\n\n${businessName()}`;
+  const upcoming = (days) => [`${what}: payment due ${days === 1 ? 'tomorrow' : `in ${days} days`}`, `A reminder that ${amount} for ${what} is due on ${due}.${pay}`];
+
+  const messages = {
+    upcoming_14: upcoming(14),
+    upcoming_7: upcoming(7),
+    upcoming_3: upcoming(3),
+    upcoming_1: upcoming(1),
+    overdue: [`${what}: payment overdue`, `${amount} for ${what} was due on ${due} and has not been paid yet.${pay}`],
+    grace_final: [
+      `${what}: last day before the service is limited`,
+      `${amount} for ${what} is overdue. After ${graceEnd}, new sales on your app will be paused (payouts and refunds keep working). Pay now to avoid this.${pay}`,
+    ],
+    restricted: [
+      `${what}: new sales are paused`,
+      `${amount} for ${what} is overdue, so new orders and sign-ups on your app are paused. Payouts, refunds and your data are not affected. Pay and everything resumes straight away.${pay}`,
+    ],
+    suspended: [
+      `${what}: service paused`,
+      `${amount} for ${what} is long overdue, so your app is paused for the public. Payouts, refunds and your data are not affected. Pay and it comes back straight away.${pay}`,
+    ],
+  };
+  const [subject, body] = messages[kind];
+  return { subject, text: `Hello ${invoice.client_name},\n\n${body}${sign}` };
+}
+
+// The receipt a client gets for every payment, whole or part.
+function receiptEmail(invoice, { received, balance, base }) {
+  const what = invoice.description || invoice.invoice_number;
+  const rest =
+    balance > 0
+      ? ` ${money(balance)} ${invoice.currency} is still to pay.${base ? `\n\nPay the rest here: ${link(base, `/pay/${invoice.id}`)}` : ''}`
+      : ' This invoice is now fully paid.';
+  return {
+    to: invoice.client_email,
+    subject: balance > 0 ? `Part payment received: ${invoice.invoice_number}` : `Payment received: ${invoice.invoice_number}`,
+    text:
+      `Hello ${invoice.client_name},\n\nThank you, we have received ${money(received)} ${invoice.currency} ` +
+      `for ${invoice.invoice_number} (${what}).${rest}\n\n${businessName()}`,
+  };
 }
 
 // ---------------------------------------------------------------- invoices
@@ -150,8 +209,61 @@ async function recordPayment(invoice, reference, { base, via = 'paystack', note,
     text: `${invoice.invoice_number}: ${money(invoice.amount)} ${invoice.currency} from ${invoice.client_name}, ${how}.`,
   });
 
+  // A renewal's receipt comes from finishSubscriptionPayment, with the new paid-through date.
+  // Anything else gets its receipt here.
+  if (!invoice.subscription_id) {
+    await d.sendEmail(receiptEmail(invoice, { received: balanceOf(invoice), balance: 0, base }));
+  }
+
   const applied = invoice.subscription_id ? await finishSubscriptionPayment(invoice.id, { now: when, base, deps: d }) : null;
   return { justPaid: true, applied };
+}
+
+// Part of an invoice paid outside Paystack. The invoice stays open, and anything it holds
+// back stays held back, until the rest arrives. An amount that covers the whole balance
+// is a full payment and is recorded as one.
+async function recordPartPayment(invoice, amount, { base, note, paidAt, deps } = {}) {
+  const d = realDeps(deps);
+  const balance = balanceOf(invoice);
+  if (!(amount > 0)) return { ok: false, reason: 'Enter an amount above zero.' };
+  if (invoice.status !== 'pending') return { ok: false, reason: 'Only an unpaid invoice can take a payment.' };
+  if (amount >= balance) {
+    const result = await recordPayment(invoice, null, { base, via: 'manual', note, paidAt, deps: d });
+    return { ok: true, full: true, ...result };
+  }
+
+  const added = await db.addPartPayment(invoice.id, amount, note, paidAt || new Date());
+  if (!added) return { ok: false, reason: 'That invoice changed in the meantime. Reload and try again.' };
+
+  const updated = await db.getInvoice(invoice.id);
+  const left = balanceOf(updated);
+  if (updated.subscription_id) {
+    await store.addEvent(updated.subscription_id, 'part_paid', `${updated.invoice_number}, ${money(amount)} ${updated.currency}, ${money(left)} still owed`);
+  }
+  await d.sendEmail(receiptEmail(updated, { received: amount, balance: left, base }));
+  await d.sendAdminEmail({
+    subject: `Part payment on ${updated.invoice_number}`,
+    text: `${updated.invoice_number}: ${money(amount)} ${updated.currency} from ${updated.client_name}${note ? ` (${note})` : ''}. ${money(left)} ${updated.currency} still owed.`,
+  });
+  return { ok: true, full: false, balance: left };
+}
+
+// Lets an invoice go without payment. A renewal moves its subscription on exactly as a
+// payment would; a one-time item simply stops counting. Never logged as income.
+async function waiveInvoice(invoice, reason, { base, at = new Date(), deps } = {}) {
+  const d = realDeps(deps);
+  const why = (reason || '').trim();
+  if (!why) return { ok: false, reason: 'Say why it is being waived.' };
+  const done = await db.waiveInvoice(invoice.id, why, at);
+  if (!done) return { ok: false, reason: 'Only an unpaid invoice can be waived.' };
+
+  if (invoice.subscription_id) await store.addEvent(invoice.subscription_id, 'waived', `${invoice.invoice_number}: ${why}`);
+  await d.sendAdminEmail({
+    subject: `Invoice ${invoice.invoice_number} waived`,
+    text: `${invoice.invoice_number} (${money(balanceOf(invoice))} ${invoice.currency} outstanding) for ${invoice.client_name} was waived: ${why}.`,
+  });
+  const applied = invoice.subscription_id ? await finishSubscriptionPayment(invoice.id, { now: at, base, deps: d }) : null;
+  return { ok: true, applied };
 }
 
 // Moves the subscription forward after its invoice is paid, then tells the
@@ -173,8 +285,11 @@ async function finishSubscriptionPayment(invoiceId, { now = new Date(), base, de
   }
 
   const restored = before !== 'active' && after.stage === 'active';
+  const opening = invoice.waived_reason
+    ? `We have waived ${invoice.invoice_number} for ${sub.plan_name}, so there is nothing to pay for this period. `
+    : `Thank you, we have received ${money(invoice.amount)} ${invoice.currency} for ${sub.plan_name}. `;
   const text =
-    `Hello ${sub.client_name},\n\nThank you, we have received ${money(invoice.amount)} ${invoice.currency} for ${sub.plan_name}. ` +
+    `Hello ${sub.client_name},\n\n${opening}` +
     `You are paid through ${isoDate(sub.paid_through)}.` +
     (restored ? ' Everything is back to normal.' : '') +
     `\n\n${businessName()}`;
@@ -206,7 +321,7 @@ async function runDaily({ now = new Date(), base, dryRun = false, deps } = {}) {
     for (const invoice of await store.listPendingForReconcile({ sinceIso: since })) {
       try {
         const data = await d.verifyTransaction(invoice.last_reference);
-        if (data.status === 'success' && data.amount === invoice.amount) {
+        if (data.status === 'success' && data.amount === balanceOf(invoice)) {
           const result = await recordPayment(invoice, invoice.last_reference, { base, via: 'reconcile', paidAt: data.paid_at, deps: d });
           if (result.justPaid) summary.reconciled.push(invoice.invoice_number);
         }
@@ -267,7 +382,29 @@ async function runDaily({ now = new Date(), base, dryRun = false, deps } = {}) {
     }
   }
 
-  // 4. One short email to the admin, only when something actually happened.
+  // 4. One-time items: the same reminders, each once. One that may not limit the project
+  //    is only ever called due or overdue, never "paused".
+  for (const invoice of await db.listOpenOneTimeInvoices()) {
+    const label = `${invoice.client_name} / ${invoice.description || invoice.invoice_number}`;
+    try {
+      const info = computeStage(oneTimeAsSubscription(invoice), now);
+      let kind = currentNotice({}, info, now);
+      if (!kind) continue;
+      if (!isBlockingOneTime(invoice) && ['grace_final', 'restricted', 'suspended'].includes(kind)) kind = 'overdue';
+      if (dryRun) {
+        summary.notices.push(`${label}: ${kind} (would send)`);
+        continue;
+      }
+      if (!(await db.claimInvoiceNotice(invoice.id, kind, toDate(now)))) continue;
+      const sent = await d.sendEmail({ to: invoice.client_email, ...oneTimeNoticeEmail(kind, { invoice, info, base }) });
+      if (sent) summary.notices.push(`${label}: ${kind}`);
+      else await db.releaseInvoiceNotice(invoice.id, kind);
+    } catch (err) {
+      summary.errors.push(`${label}: ${err.message}`);
+    }
+  }
+
+  // 5. One short email to the admin, only when something actually happened.
   const interesting =
     summary.reconciled.length || summary.applied.length || summary.invoicesCreated.length || summary.stageChanges.length || summary.errors.length;
   if (interesting && !dryRun) {
@@ -293,7 +430,9 @@ async function runDaily({ now = new Date(), base, dryRun = false, deps } = {}) {
 // still waiting, and where it stands overall (the worst of its subscriptions). Unsigned:
 // the caller signs it (licensing/token.js) so this stays testable without any key.
 function licensePayload(project, { subs, invoices = [], now = new Date(), base } = {}) {
-  const aggregate = aggregateProject(subs, now);
+  // One-time items allowed to limit the project count exactly like a subscription would.
+  const items = [...subs, ...invoices.filter(isBlockingOneTime).map(oneTimeAsSubscription)];
+  const aggregate = aggregateProject(items, now);
   return buildProjectLicensePayload(project, aggregate, { clientName: project.client_name, now, invoices, base });
 }
 
@@ -314,8 +453,12 @@ function describe(sub, now = new Date()) {
 
 module.exports = {
   noticeEmail,
+  oneTimeNoticeEmail,
+  receiptEmail,
   ensureRenewalInvoice,
   recordPayment,
+  recordPartPayment,
+  waiveInvoice,
   finishSubscriptionPayment,
   runDaily,
   licensePayload,

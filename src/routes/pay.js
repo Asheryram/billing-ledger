@@ -33,7 +33,8 @@ router.get('/:id/start', async (req, res) => {
   try {
     const data = await paystack.initializeTransaction({
       email: invoice.client_email,
-      amount: invoice.amount,
+      // What is still owed: after a part payment, only the rest is charged.
+      amount: db.invoiceBalance(invoice),
       currency: invoice.currency,
       reference,
       callback_url: `${baseUrl(req)}/pay/${invoice.id}/callback`,
@@ -59,7 +60,7 @@ router.get('/:id/callback', async (req, res) => {
   try {
     if (reference) {
       const data = await paystack.verifyTransaction(reference);
-      if (data.status === 'success' && data.amount === invoice.amount && (!data.currency || data.currency === invoice.currency)) {
+      if (data.status === 'success' && data.amount === db.invoiceBalance(invoice) && (!data.currency || data.currency === invoice.currency)) {
         await recordPayment(invoice, reference, { base: baseUrl(req), via: 'paystack', paidAt: data.paid_at });
       }
     }

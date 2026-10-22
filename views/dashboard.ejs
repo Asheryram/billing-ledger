@@ -59,6 +59,25 @@
               <label>Amount (<%= currency %>)
                 <input type="number" name="amount" min="1" step="0.01" required>
               </label>
+              <details class="edit-project">
+                <summary>One-time item with a due date (optional)</summary>
+                <div class="edit-form">
+                  <p class="muted" style="margin-top:0;font-size:0.82rem">Give it a due date and the client gets reminders before and after it. Tick the box below and, if it is left unpaid, it can limit the project's app like an overdue subscription. Needs a project.</p>
+                  <label>Due date
+                    <input type="date" name="dueDate">
+                  </label>
+                  <label style="display:flex;gap:8px;align-items:center">
+                    <input type="checkbox" name="pausesProject" value="1" style="width:auto">
+                    If unpaid, it can limit the project's app
+                  </label>
+                  <label>Grace days after the due date
+                    <input type="number" name="graceDays" min="0" max="365" value="7">
+                  </label>
+                  <label>Fully paused after (days after the due date)
+                    <input type="number" name="suspendAfterDays" min="0" max="365" value="30">
+                  </label>
+                </div>
+              </details>
               <button type="submit">Create invoice &amp; get link</button>
             </form>
           <% } %>
@@ -66,6 +85,9 @@
 
         <div class="card">
           <h2>All invoices</h2>
+          <% if (typeof err !== 'undefined' && err) { %>
+            <p class="badge badge-canceled" style="display:block;padding:10px 12px;margin-bottom:12px"><%= err %></p>
+          <% } %>
 
           <% const qSuffix = q ? '&q=' + encodeURIComponent(q) : ''; %>
           <div class="filter-bar">
@@ -111,10 +133,25 @@
                       <% } %>
                       <div class="muted" style="font-size:0.8rem"><%= inv.client_email %></div>
                     </td>
-                    <td><%= inv.description || '—' %></td>
-                    <td><%= money(inv.amount) %> <%= inv.currency %></td>
                     <td>
-                      <% if (inv.status === 'paid') { %>
+                      <%= inv.description || '—' %>
+                      <% if (!inv.subscription_id && inv.due_date) { %>
+                        <div class="muted" style="font-size:0.8rem">One-time, due <%= String(inv.due_date).slice(0, 10) %><%= Number(inv.pauses_project) === 1 ? ', can limit the app if unpaid' : '' %></div>
+                      <% } %>
+                      <% if (inv.waived_reason) { %>
+                        <div class="muted" style="font-size:0.8rem">Waived: <%= inv.waived_reason %></div>
+                      <% } %>
+                    </td>
+                    <td>
+                      <%= money(inv.amount) %> <%= inv.currency %>
+                      <% if (inv.status === 'pending' && Number(inv.amount_paid) > 0) { %>
+                        <div class="muted" style="font-size:0.8rem"><%= money(inv.amount_paid) %> paid, <%= money(inv.amount - inv.amount_paid) %> still owed</div>
+                      <% } %>
+                    </td>
+                    <td>
+                      <% if (inv.status === 'paid' && inv.waived_reason) { %>
+                        <span class="badge badge-canceled">Waived</span>
+                      <% } else if (inv.status === 'paid') { %>
                         <span class="badge badge-paid">Paid</span>
                       <% } else if (inv.status === 'canceled') { %>
                         <span class="badge badge-canceled">Canceled</span>
@@ -143,6 +180,33 @@
                                 <input type="text" name="note" placeholder="e.g. Cash, Bank transfer, Momo direct">
                               </label>
                               <button type="submit" class="btn-success btn-sm">Confirm paid</button>
+                            </form>
+                          </div>
+                        </details>
+                        <details class="edit-project" style="display:inline-block;margin-right:6px">
+                          <summary>Part payment</summary>
+                          <div class="edit-form">
+                            <p class="muted" style="margin-top:0;font-size:0.82rem">Some of it paid outside Paystack. The invoice stays open until the rest is paid. <%= money(inv.amount - (Number(inv.amount_paid) || 0)) %> <%= inv.currency %> is owed now.</p>
+                            <form method="POST" action="/admin/invoices/<%= inv.id %>/part-payment">
+                              <label>Amount received (<%= inv.currency %>)
+                                <input type="number" name="amount" min="0.01" step="0.01" required>
+                              </label>
+                              <label>How did they pay? (optional)
+                                <input type="text" name="note" placeholder="e.g. Cash, Bank transfer, Momo direct">
+                              </label>
+                              <button type="submit" class="btn-success btn-sm">Record part payment</button>
+                            </form>
+                          </div>
+                        </details>
+                        <details class="edit-project" style="display:inline-block;margin-right:6px">
+                          <summary>Waive</summary>
+                          <div class="edit-form">
+                            <p class="muted" style="margin-top:0;font-size:0.82rem">Let it go without payment. A subscription moves on to its next period. It is not counted as income.</p>
+                            <form method="POST" action="/admin/invoices/<%= inv.id %>/waive" onsubmit="return confirm('Waive this invoice? This can\'t be undone.')">
+                              <label>Reason
+                                <input type="text" name="reason" required placeholder="e.g. Goodwill after downtime">
+                              </label>
+                              <button type="submit" class="btn-danger btn-sm">Waive invoice</button>
                             </form>
                           </div>
                         </details>

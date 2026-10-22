@@ -176,6 +176,13 @@ It is safe to run twice, to overlap itself, or to miss a day.
 - **Run the daily job** lets you rehearse any date as a dry run, which says who would be invoiced, reminded or restricted that day without sending anything. From a terminal: `npm run subscriptions:daily -- --dry --as-of=2026-12-01`.
 - Paying late: inside grace, or early, the period simply continues. After grace the lapsed time is not billed; a fresh period starts the day they pay.
 
+### One-time items, part payments and waivers
+
+- **One-time item:** on *New invoice*, open *One-time item with a due date*. Give it a due date and the client is reminded before and after it, once each. Tick *If unpaid, it can limit the project's app* and, left unpaid, it goes through grace, restricted and suspended exactly like a subscription, with its own grace and suspend days. Without the tick it is listed and reminded about but never pauses anything. It needs a project.
+- **Part payment:** on an unpaid invoice, *Part payment* records money received outside Paystack. The invoice stays open, and so does anything it holds back, until the rest arrives. The pay link then charges only what is left, the client gets a receipt each time, and income adds up to the invoice exactly. An amount that covers the whole balance is recorded as a full payment.
+- **Waive:** lets an unpaid invoice go, with a reason that is kept on it. A waived renewal moves its subscription on by exactly the period it was for, however late it is waived. A waived invoice is never counted as income.
+- **Receipts:** every payment, whole or part, sends the client a receipt.
+
 ### Safety notes
 
 - The licence is signed with an Ed25519 key. Client apps only hold the public key, so they cannot make themselves a longer subscription. If a client self-hosts the code they could remove the check, so enforcement is only strong where you run the deployment; the contract covers the rest.

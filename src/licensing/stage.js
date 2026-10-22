@@ -115,6 +115,49 @@ const MESSAGES = {
 
 const SEVERITY = { active: 0, grace: 1, restricted: 2, suspended: 3 };
 
+const DEFAULT_GRACE_DAYS = 7;
+const DEFAULT_SUSPEND_AFTER_DAYS = 30;
+
+// What is still owed on an invoice, after any part payments.
+function balanceOf(invoice) {
+  return Math.max(0, Number(invoice.amount) - (Number(invoice.amount_paid) || 0));
+}
+
+// A one-time item is an open invoice with a due date and no subscription. When it is
+// allowed to limit its project, it goes through the same stages as a subscription
+// that was paid up to its due date, so every rule above applies to it unchanged.
+function isBlockingOneTime(invoice) {
+  return (
+    invoice.status === 'pending' &&
+    !invoice.subscription_id &&
+    Boolean(invoice.due_date) &&
+    Number(invoice.pauses_project) === 1
+  );
+}
+
+function oneTimeAsSubscription(invoice) {
+  const grace = invoice.grace_days === null || invoice.grace_days === undefined ? DEFAULT_GRACE_DAYS : Number(invoice.grace_days);
+  const suspend =
+    invoice.suspend_after_days === null || invoice.suspend_after_days === undefined
+      ? DEFAULT_SUSPEND_AFTER_DAYS
+      : Number(invoice.suspend_after_days);
+  return {
+    id: `invoice:${invoice.id}`,
+    invoice_id: invoice.id,
+    plan_name: invoice.description || invoice.invoice_number,
+    amount: balanceOf(invoice),
+    currency: invoice.currency,
+    billing_interval: 'once',
+    paid_through: invoice.due_date,
+    courtesy_until: null,
+    grace_days: grace,
+    suspend_after_days: suspend,
+    mode: 'auto',
+    client_name: invoice.client_name,
+    client_email: invoice.client_email,
+  };
+}
+
 /**
  * Where a PROJECT stands, from all of its subscriptions together.
  *
@@ -163,15 +206,29 @@ function buildProjectLicensePayload(project, aggregate, { clientName, now, ttlHo
   if (worst && !aggregate.exempt) {
     const ctx = { dueDate: info.dueAt.slice(0, 10), graceDate: info.graceEndsAt.slice(0, 10) };
     message = MESSAGES[info.stage](info, ctx);
+    if (worst.sub.billing_interval === 'once') {
+      const what = `the payment for ${worst.sub.plan_name}`;
+      message = message
+        .replace('Your subscription renews on', `${what[0].toUpperCase()}${what.slice(1)} is due on`)
+        .replace('Your subscription was due', `${what[0].toUpperCase()}${what.slice(1)} was due`)
+        .replace('Your subscription is overdue', `${what[0].toUpperCase()}${what.slice(1)} is overdue`)
+        .replace('the subscription is overdue', `${what} is overdue`);
+    }
     if (aggregate.overdue.length > 1) {
       message += ` Overdue: ${aggregate.overdue.map((item) => item.sub.plan_name).join(', ')}.`;
     }
   }
 
   const nameOf = new Map(aggregate.items.map(({ sub }) => [sub.id, sub.plan_name]));
+  // `amount` is what is still owed, so a client app that only shows `amount` shows the
+  // right figure after a part payment; `total` and `paid` give the whole picture.
   const openInvoices = invoices.map((invoice) => ({
     number: invoice.invoice_number,
-    amount: invoice.amount,
+    amount: balanceOf(invoice),
+    total: Number(invoice.amount),
+    paid: Number(invoice.amount_paid) || 0,
+    oneTime: !invoice.subscription_id,
+    pausesProject: !invoice.subscription_id ? Number(invoice.pauses_project) === 1 : true,
     currency: invoice.currency,
     dueDate: invoice.due_date || null,
     periodStart: invoice.period_start || null,
@@ -181,8 +238,9 @@ function buildProjectLicensePayload(project, aggregate, { clientName, now, ttlHo
     payUrl: base ? `${base.replace(/\/$/, '')}/pay/${invoice.id}` : null,
   }));
 
-  // The most useful single link: the invoice for the subscription that is furthest behind.
-  const first = invoices.find((invoice) => worst && invoice.subscription_id === worst.sub.id) || invoices[0];
+  // The most useful single link: the invoice for whatever is furthest behind.
+  const first =
+    invoices.find((invoice) => worst && (invoice.subscription_id === worst.sub.id || invoice.id === worst.sub.invoice_id)) || invoices[0];
   const root = base ? base.replace(/\/$/, '') : null;
   const payUrl = first && root ? `${root}/pay/${first.id}` : root ? `${root}/portal` : null;
 
@@ -223,6 +281,11 @@ module.exports = {
   currentNotice,
   computeNewPaidThrough,
   SEVERITY,
+  DEFAULT_GRACE_DAYS,
+  DEFAULT_SUSPEND_AFTER_DAYS,
+  balanceOf,
+  isBlockingOneTime,
+  oneTimeAsSubscription,
   aggregateProject,
   buildProjectLicensePayload,
 };

@@ -274,7 +274,9 @@ async function applyPayment(invoiceId) {
   const newPaidThrough = computeNewPaidThrough({
     dueAt,
     invoicePeriodEnd: invoice.period_end || sub.paid_through,
-    paidAt: invoice.paid_at,
+    // A waived invoice covers exactly the period it was for, however late it was waived:
+    // treat it as settled on its due date so the late-payment rule never applies to it.
+    paidAt: invoice.waived_reason ? dueAt : invoice.paid_at,
     interval: sub.billing_interval,
     graceDays: sub.grace_days,
   }).toISOString();

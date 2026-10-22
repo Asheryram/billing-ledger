@@ -274,6 +274,15 @@ async function init() {
     'ALTER TABLE projects ADD COLUMN last_seen_at TEXT',
     'ALTER TABLE projects ADD COLUMN last_seen_version TEXT',
     'ALTER TABLE projects ADD COLUMN last_seen_stage TEXT',
+    // Money already received against an invoice that is not yet fully paid.
+    'ALTER TABLE invoices ADD COLUMN amount_paid INTEGER NOT NULL DEFAULT 0',
+    // A one-time item (an invoice with a due date and no subscription) can be allowed to
+    // limit its project when it is left unpaid, on the same grace and suspend schedule.
+    'ALTER TABLE invoices ADD COLUMN pauses_project INTEGER NOT NULL DEFAULT 0',
+    'ALTER TABLE invoices ADD COLUMN grace_days INTEGER',
+    'ALTER TABLE invoices ADD COLUMN suspend_after_days INTEGER',
+    // Set when an invoice was let go without payment: closed, but never counted as income.
+    'ALTER TABLE invoices ADD COLUMN waived_reason TEXT',
   ]) {
     try {
       await client.execute(stmt);
@@ -305,6 +314,30 @@ async function init() {
     CREATE UNIQUE INDEX IF NOT EXISTS idx_invoices_subscription_period
     ON invoices(subscription_id, period_start)
     WHERE subscription_id IS NOT NULL AND status != 'canceled'
+  `);
+
+  // Every amount received against an invoice, part payments included: the history behind amount_paid.
+  await client.execute(`
+    CREATE TABLE IF NOT EXISTS invoice_payments (
+      id TEXT PRIMARY KEY,
+      invoice_id TEXT NOT NULL REFERENCES invoices(id),
+      amount INTEGER NOT NULL,
+      via TEXT NOT NULL,
+      reference TEXT,
+      note TEXT,
+      paid_at TEXT NOT NULL
+    )
+  `);
+
+  // Reminders for one-time items, each sent once: the same guard subscriptions have.
+  await client.execute(`
+    CREATE TABLE IF NOT EXISTS invoice_notices (
+      id TEXT PRIMARY KEY,
+      invoice_id TEXT NOT NULL REFERENCES invoices(id),
+      kind TEXT NOT NULL,
+      claimed_at TEXT NOT NULL,
+      UNIQUE(invoice_id, kind)
+    )
   `);
 
   // Every project is an app with its own licence key: the thing a client app asks about.
@@ -477,6 +510,9 @@ async function createInvoice({
   periodStart,
   periodEnd,
   dueDate,
+  pausesProject = false,
+  graceDays = null,
+  suspendAfterDays = null,
 }) {
   const createdAt = new Date().toISOString();
   let lastError;
@@ -488,8 +524,9 @@ async function createInvoice({
       await client.execute({
         sql: `INSERT INTO invoices
                 (id, invoice_number, client_id, project_id, client_name, client_email, description, amount, currency,
-                 status, created_at, subscription_id, period_start, period_end, due_date)
-              VALUES (?, ? || printf('%04d', (SELECT COUNT(*) + 1 FROM invoices)), ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?)`,
+                 status, created_at, subscription_id, period_start, period_end, due_date,
+                 pauses_project, grace_days, suspend_after_days)
+              VALUES (?, ? || printf('%04d', (SELECT COUNT(*) + 1 FROM invoices)), ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?, ?, ?, ?)`,
         args: [
           id,
           `${INVOICE_PREFIX}-`,
@@ -505,6 +542,9 @@ async function createInvoice({
           periodStart || null,
           periodEnd || null,
           dueDate || null,
+          pausesProject ? 1 : 0,
+          graceDays === null || graceDays === undefined ? null : Number(graceDays),
+          suspendAfterDays === null || suspendAfterDays === undefined ? null : Number(suspendAfterDays),
         ],
       });
       return getInvoice(id);
@@ -555,8 +595,8 @@ async function listInvoices({ status, q, limit } = {}) {
 async function getInvoiceStats() {
   const result = await client.execute(`
     SELECT
-      COALESCE(SUM(CASE WHEN status = 'paid' THEN amount ELSE 0 END), 0) AS total_paid,
-      COALESCE(SUM(CASE WHEN status = 'pending' THEN amount ELSE 0 END), 0) AS total_outstanding,
+      COALESCE(SUM(CASE WHEN status = 'paid' AND waived_reason IS NULL THEN amount WHEN status = 'pending' THEN amount_paid ELSE 0 END), 0) AS total_paid,
+      COALESCE(SUM(CASE WHEN status = 'pending' THEN amount - amount_paid ELSE 0 END), 0) AS total_outstanding,
       COUNT(*) AS total_count
     FROM invoices
   `);
@@ -590,14 +630,99 @@ async function logInvoiceIncome(id, note) {
     : `${invoice.invoice_number} — ${invoice.client_name}`;
   if (note) description += ` (${note})`;
 
+  // Only what is still owed is new income: any part payments were logged when they came in.
+  const remaining = invoice.amount - (Number(invoice.amount_paid) || 0);
+  if (remaining > 0) {
+    await createTransaction({
+      categoryId: category.id,
+      amount: remaining,
+      currency: invoice.currency,
+      description,
+      occurredAt: invoice.paid_at.slice(0, 10),
+      invoiceId: invoice.id,
+    });
+  }
+  await recordInvoicePaymentRow(invoice.id, remaining, invoice.paystack_reference, note || null, invoice.paid_at);
+  await client.execute({ sql: 'UPDATE invoices SET amount_paid = amount WHERE id = ?', args: [invoice.id] });
+}
+
+async function recordInvoicePaymentRow(invoiceId, amount, reference, note, paidAt) {
+  if (!(amount > 0)) return;
+  const via = !reference ? 'manual' : reference.startsWith('MANUAL-') ? 'manual' : reference.startsWith('PART-') ? 'part' : 'paystack';
+  await client.execute({
+    sql: 'INSERT INTO invoice_payments (id, invoice_id, amount, via, reference, note, paid_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+    args: [generateId(), invoiceId, amount, via, reference || null, note, new Date(paidAt).toISOString()],
+  });
+}
+
+// What is still owed on an invoice.
+function invoiceBalance(invoice) {
+  return Math.max(0, invoice.amount - (Number(invoice.amount_paid) || 0));
+}
+
+// Part of an invoice paid (cash, transfer, momo sent directly). The invoice stays open,
+// and so does anything it is holding back, until the rest arrives. Refused when it would
+// cover the whole balance: that is a full payment and goes through recordPayment instead.
+async function addPartPayment(id, amount, note, paidAt = new Date()) {
+  const when = new Date(paidAt).toISOString();
+  const result = await client.execute({
+    sql: `UPDATE invoices SET amount_paid = amount_paid + ?
+          WHERE id = ? AND status = 'pending' AND amount_paid + ? < amount`,
+    args: [amount, id, amount],
+  });
+  if (result.rowsAffected === 0) return false;
+
+  const invoice = await getInvoice(id);
+  const category = await createCategory({ name: 'Invoicing', type: 'income' });
   await createTransaction({
     categoryId: category.id,
-    amount: invoice.amount,
+    amount,
     currency: invoice.currency,
-    description,
-    occurredAt: invoice.paid_at.slice(0, 10),
+    description: `${invoice.invoice_number} — ${invoice.client_name}: part payment${note ? ` (${note})` : ''}`,
+    occurredAt: when.slice(0, 10),
     invoiceId: invoice.id,
   });
+  await recordInvoicePaymentRow(id, amount, `PART-${Date.now()}`, note || null, when);
+  return true;
+}
+
+// Let an invoice go without payment, with a reason. It closes like a paid one (so a
+// subscription it belongs to moves on), but it is never counted as income.
+async function waiveInvoice(id, reason, at = new Date()) {
+  const result = await client.execute({
+    sql: `UPDATE invoices SET status = 'paid', paystack_reference = ?, paid_at = ?, waived_reason = ?
+          WHERE id = ? AND status = 'pending'`,
+    args: [`WAIVED-${Date.now()}`, new Date(at).toISOString(), reason, id],
+  });
+  return result.rowsAffected > 0;
+}
+
+async function listInvoicePayments(invoiceId) {
+  const result = await client.execute({
+    sql: 'SELECT * FROM invoice_payments WHERE invoice_id = ? ORDER BY paid_at',
+    args: [invoiceId],
+  });
+  return result.rows;
+}
+
+// One-time items still waiting: open invoices that are not renewals and have a due date.
+async function listOpenOneTimeInvoices() {
+  const result = await client.execute(
+    "SELECT * FROM invoices WHERE status = 'pending' AND subscription_id IS NULL AND due_date IS NOT NULL ORDER BY due_date"
+  );
+  return result.rows;
+}
+
+async function claimInvoiceNotice(invoiceId, kind, at = new Date()) {
+  const result = await client.execute({
+    sql: 'INSERT OR IGNORE INTO invoice_notices (id, invoice_id, kind, claimed_at) VALUES (?, ?, ?, ?)',
+    args: [generateId(), invoiceId, kind, new Date(at).toISOString()],
+  });
+  return result.rowsAffected > 0;
+}
+
+async function releaseInvoiceNotice(invoiceId, kind) {
+  await client.execute({ sql: 'DELETE FROM invoice_notices WHERE invoice_id = ? AND kind = ?', args: [invoiceId, kind] });
 }
 
 async function markPaid(id, reference, paidAt = new Date()) {
@@ -645,8 +770,9 @@ async function cancelInvoice(id) {
 // what actually happened (or was sent to the client), not a draft.
 async function updateInvoice(id, { description, amount }) {
   await client.execute({
-    sql: `UPDATE invoices SET description = ?, amount = ? WHERE id = ? AND status = 'pending'`,
-    args: [(description || '').trim(), amount, id],
+    // Never below what has already been paid against it.
+    sql: `UPDATE invoices SET description = ?, amount = ? WHERE id = ? AND status = 'pending' AND ? > amount_paid`,
+    args: [(description || '').trim(), amount, id, amount],
   });
 }
 
@@ -1234,6 +1360,13 @@ module.exports = {
   findByReference,
   markPaid,
   markPaidManually,
+  invoiceBalance,
+  addPartPayment,
+  waiveInvoice,
+  listInvoicePayments,
+  listOpenOneTimeInvoices,
+  claimInvoiceNotice,
+  releaseInvoiceNotice,
   cancelInvoice,
   updateInvoice,
   createClientRecord,

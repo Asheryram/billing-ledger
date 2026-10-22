@@ -6,7 +6,8 @@ const { requireAdmin } = require('../middleware/auth');
 const { baseUrl } = require('../baseUrl');
 const { hashPassword, verifyPassword } = require('../password');
 const { sendAdminEmail } = require('../mailer');
-const { recordPayment, describe: describeSubscription } = require('../subscriptions');
+const { recordPayment, recordPartPayment, waiveInvoice, describe: describeSubscription } = require('../subscriptions');
+const { parseDateInput } = require('../licensing/time');
 const subscriptionStore = require('../subscriptionStore');
 
 function viewVars(extra = {}) {
@@ -168,11 +169,12 @@ router.get('/invoices', requireAdmin, async (req, res) => {
     db.listAllProjects(),
     db.getInvoiceStats(),
   ]);
-  res.render('dashboard', viewVars({ invoices, clients, projects, stats, status, q, baseUrl: baseUrl(req) }));
+  const err = typeof req.query.err === 'string' ? req.query.err.slice(0, 200) : '';
+  res.render('dashboard', viewVars({ invoices, clients, projects, stats, status, q, err, baseUrl: baseUrl(req) }));
 });
 
 router.post('/invoices', requireAdmin, async (req, res) => {
-  const { clientId, projectId, description, amount } = req.body;
+  const { clientId, projectId, description, amount, dueDate, pausesProject, graceDays, suspendAfterDays } = req.body;
   const amountNum = parseFloat(amount);
 
   if (!clientId || !amountNum || amountNum <= 0) {
@@ -182,6 +184,16 @@ router.post('/invoices', requireAdmin, async (req, res) => {
   const clientRecord = await db.getClient(clientId);
   if (!clientRecord) return res.redirect('/admin/invoices');
 
+  // A due date makes it a one-time item: reminded about, and, if allowed and left
+  // unpaid, able to limit its project on the usual grace and suspend schedule.
+  const due = dueDate ? parseDateInput(dueDate) : null;
+  const blocks = Boolean(pausesProject) && Boolean(due) && Boolean(projectId);
+  const days = (value, fallback) => {
+    const n = parseInt(value, 10);
+    return Number.isFinite(n) && n >= 0 && n <= 365 ? n : fallback;
+  };
+  const grace = days(graceDays, 7);
+
   await db.createInvoice({
     clientId: clientRecord.id,
     projectId: projectId || null,
@@ -190,8 +202,37 @@ router.post('/invoices', requireAdmin, async (req, res) => {
     description: (description || '').trim(),
     amount: Math.round(amountNum * 100),
     currency: process.env.DEFAULT_CURRENCY || 'GHS',
+    dueDate: due ? due.toISOString() : null,
+    pausesProject: blocks,
+    graceDays: due ? grace : null,
+    suspendAfterDays: due ? Math.max(grace, days(suspendAfterDays, 30)) : null,
   });
 
+  res.redirect('/admin/invoices');
+});
+
+// Part of an invoice paid outside Paystack. The rest stays owed, and anything the
+// invoice holds back stays held back until it is paid in full.
+router.post('/invoices/:id/part-payment', requireAdmin, async (req, res) => {
+  const invoice = await db.getInvoice(req.params.id);
+  const amountNum = parseFloat(req.body.amount);
+  if (invoice && amountNum > 0) {
+    const result = await recordPartPayment(invoice, Math.round(amountNum * 100), {
+      base: baseUrl(req),
+      note: (req.body.note || '').trim(),
+    });
+    if (!result.ok) return res.redirect(`/admin/invoices?err=${encodeURIComponent(result.reason)}`);
+  }
+  res.redirect('/admin/invoices');
+});
+
+// Let an invoice go without payment, with a reason that is kept on the invoice.
+router.post('/invoices/:id/waive', requireAdmin, async (req, res) => {
+  const invoice = await db.getInvoice(req.params.id);
+  if (invoice) {
+    const result = await waiveInvoice(invoice, req.body.reason, { base: baseUrl(req) });
+    if (!result.ok) return res.redirect(`/admin/invoices?err=${encodeURIComponent(result.reason)}`);
+  }
   res.redirect('/admin/invoices');
 });
 

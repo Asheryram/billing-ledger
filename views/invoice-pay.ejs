@@ -27,7 +27,8 @@
             <div class="invoice-line"><span class="label">For</span><span><%= invoice.description %></span></div>
           <% } %>
         </div>
-        <div class="amount-display"><%= (invoice.amount / 100).toFixed(2) %> <%= invoice.currency %></div>
+        <div class="amount-display"><%= ((invoice.status === 'pending' ? invoice.amount - (Number(invoice.amount_paid) || 0) : invoice.amount) / 100).toFixed(2) %> <%= invoice.currency %></div>
+        <% if (invoice.status === 'pending' && Number(invoice.amount_paid) > 0) { %><p class="muted">Still owed on an invoice of <%= (invoice.amount / 100).toFixed(2) %> <%= invoice.currency %>. <%= (invoice.amount_paid / 100).toFixed(2) %> has already been paid.</p><% } %>
         <a class="btn" href="/pay/<%= invoice.id %>/start" style="width:100%">Pay now</a>
         <p class="trust-note">🔒 Secured by Paystack</p>
       <% } %>
