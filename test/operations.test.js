@@ -253,3 +253,17 @@ test('reports, project history, exports and the audit log are admin only, and ch
   const page = await request('GET', '/admin/audit');
   assert.match(await page.text(), /\/billing/);
 });
+
+test('a failure inside an admin action gives an error page and the app keeps running', async () => {
+  const original = db.getClient;
+  db.getClient = async () => {
+    throw new Error('simulated database failure');
+  };
+  try {
+    const failed = await request('POST', '/admin/clients/x/credit', { amount: '1', reason: 'boom test' });
+    assert.equal(failed.status, 500);
+  } finally {
+    db.getClient = original;
+  }
+  assert.equal((await request('GET', '/admin/reports')).status, 200, 'still serving');
+});

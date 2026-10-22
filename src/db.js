@@ -29,6 +29,15 @@ console.log(
 const INVOICE_PREFIX = process.env.INVOICE_PREFIX || 'SAGEINV';
 
 async function init() {
+  // A local file is shared with scripts and the daily job: wait a moment for a lock
+  // instead of failing at once. (Turso has no such locks and ignores this.)
+  if (!useRemote) {
+    try {
+      await client.execute('PRAGMA busy_timeout = 5000');
+    } catch (err) {
+      // Not supported here; carry on.
+    }
+  }
   await client.execute(`
     CREATE TABLE IF NOT EXISTS clients (
       id TEXT PRIMARY KEY,

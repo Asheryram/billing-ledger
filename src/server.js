@@ -2,6 +2,8 @@ require('dotenv').config();
 
 const path = require('path');
 const express = require('express');
+// Before any router is built: failures in async routes become error pages, not crashes.
+const { errorPage } = require('./asyncErrors');
 const cookieSession = require('cookie-session');
 
 const db = require('./db');
@@ -129,6 +131,8 @@ app.use('/cron', cronRouter);
 app.use((req, res) => {
   res.status(404).send('Not found');
 });
+
+app.use(errorPage);
 
 // Only start a listening server when this file is run directly — `node
 // src/server.js` / `npm start` (local dev, Railway, Render). On Vercel,
