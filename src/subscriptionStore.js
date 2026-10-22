@@ -3,6 +3,7 @@
 const crypto = require('crypto');
 const db = require('./db');
 const { computeNewPaidThrough, effectiveDueAt } = require('./licensing/stage');
+const { INTERVALS, addMonths } = require('./licensing/time');
 
 const sql = () => db.raw;
 const nowIso = () => new Date().toISOString();
@@ -23,6 +24,12 @@ const EDITABLE = new Set([
   'mode',
   'note',
   'last_stage',
+  'discount_percent',
+  'ends_at',
+  'end_effect',
+  'trial_until',
+  'paused_at',
+  'pause_until',
 ]);
 
 const LIST_SQL = `
@@ -35,6 +42,9 @@ const LIST_SQL = `
          p.last_seen_at AS project_last_seen_at,
          p.last_seen_version AS project_last_seen_version,
          p.last_seen_stage AS project_last_seen_stage,
+         p.billing_emails AS project_billing_emails,
+         p.sms_numbers AS project_sms_numbers,
+         p.notice_note AS project_notice_note,
          (SELECT i.id FROM invoices i
            WHERE i.subscription_id = s.id AND i.status = 'pending'
            ORDER BY i.created_at DESC LIMIT 1) AS open_invoice_id
@@ -274,9 +284,12 @@ async function applyPayment(invoiceId) {
   const newPaidThrough = computeNewPaidThrough({
     dueAt,
     invoicePeriodEnd: invoice.period_end || sub.paid_through,
-    paidAt: invoice.paid_at,
+    // A waived invoice covers exactly the period it was for, however late it was waived:
+    // treat it as settled on its due date so the late-payment rule never applies to it.
+    paidAt: invoice.waived_reason ? dueAt : invoice.paid_at,
     interval: sub.billing_interval,
     graceDays: sub.grace_days,
+    periodMonths: invoice.period_months,
   }).toISOString();
 
   const results = await sql().batch(
@@ -302,7 +315,32 @@ async function applyPayment(invoiceId) {
   return { subscription: await getSubscription(sub.id), previous: sub, newPaidThrough, invoice };
 }
 
+// A renewal refunded in full: the time it bought is taken back, so the subscription is
+// paid through exactly as far as it would be had that invoice never been paid. Only
+// once per invoice, and only for an invoice that actually moved the subscription.
+async function rollBackPayment(invoiceId) {
+  const invoice = await db.getInvoice(invoiceId);
+  if (!invoice || !invoice.subscription_id || !invoice.applied_through) return null;
+  const sub = await getSubscription(invoice.subscription_id);
+  if (!sub) return null;
+  const months = Number(invoice.period_months) || INTERVALS[sub.billing_interval] || 1;
+  const back = addMonths(sub.paid_through, -months).toISOString();
+  const results = await sql().batch(
+    [
+      { sql: 'UPDATE invoices SET applied_through = NULL WHERE id = ? AND applied_through IS NOT NULL', args: [invoice.id] },
+      {
+        sql: 'UPDATE subscriptions SET paid_through = ? WHERE id = ? AND EXISTS (SELECT 1 FROM invoices WHERE id = ? AND applied_through IS NULL)',
+        args: [back, sub.id, invoice.id],
+      },
+    ],
+    'write'
+  );
+  if (results[0].rowsAffected === 0) return null;
+  return { previous: sub, subscription: await getSubscription(sub.id) };
+}
+
 module.exports = {
+  rollBackPayment,
   createSubscription,
   getSubscription,
   getSubscriptionByAppKey,

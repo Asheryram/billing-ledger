@@ -6,8 +6,17 @@ const { requireAdmin } = require('../middleware/auth');
 const { baseUrl } = require('../baseUrl');
 const { hashPassword, verifyPassword } = require('../password');
 const { sendAdminEmail } = require('../mailer');
-const { recordPayment, describe: describeSubscription } = require('../subscriptions');
+const {
+  recordPayment,
+  recordPartPayment,
+  waiveInvoice,
+  refundInvoice,
+  applyAccountCredit,
+  describe: describeSubscription,
+} = require('../subscriptions');
+const { parseDateInput, addMonths } = require('../licensing/time');
 const subscriptionStore = require('../subscriptionStore');
+const { signIn } = require('./access');
 
 function viewVars(extra = {}) {
   return {
@@ -42,18 +51,35 @@ router.post('/login', async (req, res) => {
   }
   await db.recordLoginAttempt(req.ip);
 
+  // With an email: one of the people the owner added. Without: the owner's own password.
   const { password } = req.body;
-  const hash = await db.getAdminPasswordHash();
-
-  if (password && verifyPassword(password, hash)) {
-    req.session.isAdmin = true;
-    sendAdminEmail({
-      subject: 'New admin login',
-      text: `Your admin panel was just logged into from IP ${req.ip}.`,
-    });
-    return res.redirect('/admin');
+  const email = (req.body.email || '').trim();
+  let identity = null;
+  let secret = null;
+  if (email) {
+    const user = await db.getAdminUserByEmail(email);
+    if (user && !user.disabled && password && verifyPassword(password, user.password_hash)) {
+      identity = { kind: 'user', id: user.id, role: user.role, actor: user.email };
+      secret = user.totp_secret;
+    }
+  } else if (password && verifyPassword(password, await db.getAdminPasswordHash())) {
+    identity = { kind: 'owner', id: null, role: 'owner', actor: 'owner' };
+    secret = (await db.getOwnerSecurity()).totp_secret;
   }
-  res.render('login', viewVars({ error: 'Incorrect password', notice: null }));
+
+  if (!identity) return res.render('login', viewVars({ error: 'Incorrect email or password', notice: null }));
+
+  // Two-factor sign-in on: the password alone is not enough, a code from the app comes next.
+  if (secret) {
+    req.session = { pending2fa: { ...identity, at: Date.now() } };
+    return res.redirect('/admin/login/2fa');
+  }
+  signIn(req, identity);
+  sendAdminEmail({
+    subject: 'New admin login',
+    text: `${identity.actor} signed in to the admin panel from IP ${req.ip}.`,
+  });
+  return res.redirect('/admin');
 });
 
 router.post('/logout', (req, res) => {
@@ -168,11 +194,12 @@ router.get('/invoices', requireAdmin, async (req, res) => {
     db.listAllProjects(),
     db.getInvoiceStats(),
   ]);
-  res.render('dashboard', viewVars({ invoices, clients, projects, stats, status, q, baseUrl: baseUrl(req) }));
+  const err = typeof req.query.err === 'string' ? req.query.err.slice(0, 200) : '';
+  res.render('dashboard', viewVars({ invoices, clients, projects, stats, status, q, err, baseUrl: baseUrl(req) }));
 });
 
 router.post('/invoices', requireAdmin, async (req, res) => {
-  const { clientId, projectId, description, amount } = req.body;
+  const { clientId, projectId, description, amount, dueDate, pausesProject, graceDays, suspendAfterDays } = req.body;
   const amountNum = parseFloat(amount);
 
   if (!clientId || !amountNum || amountNum <= 0) {
@@ -182,16 +209,82 @@ router.post('/invoices', requireAdmin, async (req, res) => {
   const clientRecord = await db.getClient(clientId);
   if (!clientRecord) return res.redirect('/admin/invoices');
 
-  await db.createInvoice({
-    clientId: clientRecord.id,
-    projectId: projectId || null,
-    clientName: clientRecord.name,
-    clientEmail: clientRecord.email,
-    description: (description || '').trim(),
-    amount: Math.round(amountNum * 100),
-    currency: process.env.DEFAULT_CURRENCY || 'GHS',
-  });
+  // A due date makes it a one-time item: reminded about, and, if allowed and left
+  // unpaid, able to limit its project on the usual grace and suspend schedule.
+  const due = dueDate ? parseDateInput(dueDate) : null;
+  const blocks = Boolean(pausesProject) && Boolean(due) && Boolean(projectId);
+  const days = (value, fallback) => {
+    const n = parseInt(value, 10);
+    return Number.isFinite(n) && n >= 0 && n <= 365 ? n : fallback;
+  };
+  // Blank timings take the project's billing settings, or 7 and 30.
+  const projectRow = projectId ? await db.getProject(projectId) : null;
+  const grace = days(graceDays, projectRow?.default_grace_days ?? 7);
 
+  const currency = db.supportedCurrencies().includes(req.body.currency) ? req.body.currency : process.env.DEFAULT_CURRENCY || 'GHS';
+  const total = Math.round(amountNum * 100);
+  // Installments: the same item split into equal monthly parts, each its own one-time item
+  // with its own due date (the last part takes any odd pesewa).
+  const parts = due ? Math.min(24, Math.max(1, parseInt(req.body.installments, 10) || 1)) : 1;
+  const text = (description || '').trim();
+  for (let index = 0; index < parts; index++) {
+    const share = index < parts - 1 ? Math.floor(total / parts) : total - Math.floor(total / parts) * (parts - 1);
+    const dueAt = due ? addMonths(due, index) : null;
+    const invoice = await db.createInvoice({
+      clientId: clientRecord.id,
+      projectId: projectId || null,
+      clientName: clientRecord.name,
+      clientEmail: clientRecord.email,
+      description: parts > 1 ? `${text || 'Payment'} (${index + 1} of ${parts})` : text,
+      amount: share,
+      currency,
+      dueDate: dueAt ? dueAt.toISOString() : null,
+      pausesProject: blocks,
+      graceDays: due ? grace : null,
+      suspendAfterDays: due ? Math.max(grace, days(suspendAfterDays, projectRow?.default_suspend_after_days ?? 30)) : null,
+    });
+    // Any account credit the client has pays this first.
+    await applyAccountCredit(invoice, { base: baseUrl(req) });
+  }
+
+  res.redirect('/admin/invoices');
+});
+
+// Money given back on a paid invoice: through Paystack, or recorded after refunding by hand.
+// A full refund of a renewal takes back the time it bought.
+router.post('/invoices/:id/refund', requireAdmin, async (req, res) => {
+  const invoice = await db.getInvoice(req.params.id);
+  if (!invoice) return res.redirect('/admin/invoices');
+  const result = await refundInvoice(invoice, Math.round(parseFloat(req.body.amount) * 100), req.body.reason, {
+    throughPaystack: req.body.throughPaystack === '1',
+    base: baseUrl(req),
+  });
+  if (!result.ok) return res.redirect(`/admin/invoices?err=${encodeURIComponent(result.reason)}`);
+  res.redirect('/admin/invoices');
+});
+
+// Part of an invoice paid outside Paystack. The rest stays owed, and anything the
+// invoice holds back stays held back until it is paid in full.
+router.post('/invoices/:id/part-payment', requireAdmin, async (req, res) => {
+  const invoice = await db.getInvoice(req.params.id);
+  const amountNum = parseFloat(req.body.amount);
+  if (invoice && amountNum > 0) {
+    const result = await recordPartPayment(invoice, Math.round(amountNum * 100), {
+      base: baseUrl(req),
+      note: (req.body.note || '').trim(),
+    });
+    if (!result.ok) return res.redirect(`/admin/invoices?err=${encodeURIComponent(result.reason)}`);
+  }
+  res.redirect('/admin/invoices');
+});
+
+// Let an invoice go without payment, with a reason that is kept on the invoice.
+router.post('/invoices/:id/waive', requireAdmin, async (req, res) => {
+  const invoice = await db.getInvoice(req.params.id);
+  if (invoice) {
+    const result = await waiveInvoice(invoice, req.body.reason, { base: baseUrl(req) });
+    if (!result.ok) return res.redirect(`/admin/invoices?err=${encodeURIComponent(result.reason)}`);
+  }
   res.redirect('/admin/invoices');
 });
 

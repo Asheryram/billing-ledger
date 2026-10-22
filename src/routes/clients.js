@@ -3,7 +3,7 @@ const router = express.Router();
 const db = require('../db');
 const { requireAdmin } = require('../middleware/auth');
 const subscriptionStore = require('../subscriptionStore');
-const { describe: describeSubscription } = require('../subscriptions');
+const { describe: describeSubscription, addCreditNote } = require('../subscriptions');
 const { baseUrl } = require('../baseUrl');
 const { loadPrivateKey, publicKeyBase64 } = require('../licensing/token');
 
@@ -48,7 +48,10 @@ router.post('/:id/edit', async (req, res) => {
       db.listProjectsByClient(req.params.id),
       db.listInvoicesByClient(req.params.id),
     ]);
-    res.status(409).render('client-detail', viewVars({ clientRecord, projects, invoices, subscriptions: [], publicKey: '', error: err.message }));
+    res.status(409).render(
+      'client-detail',
+      viewVars({ clientRecord, projects, invoices, subscriptions: [], publicKey: '', creditBalance: 0, creditEntries: [], error: err.message })
+    );
   }
 });
 
@@ -76,7 +79,25 @@ router.get('/:id', async (req, res) => {
     subscriptions: subscriptions.filter((row) => row.sub.project_id === project.id),
   }));
 
-  res.render('client-detail', viewVars({ clientRecord, projects: projectCards, invoices, subscriptions, publicKey, error: null }));
+  const currency = process.env.DEFAULT_CURRENCY || 'GHS';
+  const [creditBalance, creditEntries] = await Promise.all([db.creditBalance(clientRecord.id, currency), db.listCreditEntries(clientRecord.id)]);
+  const error = typeof req.query.err === 'string' ? req.query.err.slice(0, 200) : null;
+
+  res.render(
+    'client-detail',
+    viewVars({ clientRecord, projects: projectCards, invoices, subscriptions, publicKey, creditBalance, creditEntries, error })
+  );
+});
+
+// Credit for the client (goodwill, a correction). Pays their open invoices first, oldest
+// first, then waits for the next one.
+router.post('/:id/credit', async (req, res) => {
+  const clientRecord = await db.getClient(req.params.id);
+  if (!clientRecord) return res.status(404).send('Client not found');
+  const amount = Math.round(parseFloat(req.body.amount) * 100);
+  const result = await addCreditNote(clientRecord, amount, req.body.reason, { base: baseUrl(req) });
+  if (!result.ok) return res.redirect(`/admin/clients/${clientRecord.id}?err=${encodeURIComponent(result.reason)}`);
+  res.redirect(`/admin/clients/${clientRecord.id}`);
 });
 
 router.post('/:id/projects', async (req, res) => {
@@ -93,6 +114,31 @@ router.post('/:id/projects/:projectId', async (req, res) => {
     return res.redirect(`/admin/clients/${req.params.id}`);
   }
   await db.updateProject(req.params.projectId, { name, status, link });
+  res.redirect(`/admin/clients/${req.params.id}`);
+});
+
+router.post('/:id/projects/:projectId/billing', async (req, res) => {
+  const project = await db.getProject(req.params.projectId);
+  if (!project || project.client_id !== req.params.id) return res.redirect(`/admin/clients/${req.params.id}`);
+  const inRange = (value, max) => {
+    if (value === undefined || value === null || String(value).trim() === '') return null;
+    const n = Number(value);
+    return Number.isInteger(n) && n >= 0 && n <= max ? n : null;
+  };
+  const grace = inRange(req.body.graceDays, 90);
+  let suspend = inRange(req.body.suspendAfterDays, 365);
+  if (grace !== null && suspend !== null && suspend < grace) suspend = grace;
+  await db.updateProjectMessages(project.id, {
+    smsNumbers: req.body.smsNumbers,
+    noticeNote: req.body.noticeNote,
+    publicNotice: req.body.publicNotice,
+  });
+  await db.updateProjectBilling(project.id, {
+    graceDays: grace,
+    suspendAfterDays: suspend,
+    invoiceLeadDays: inRange(req.body.invoiceLeadDays, 60),
+    billingEmails: req.body.billingEmails,
+  });
   res.redirect(`/admin/clients/${req.params.id}`);
 });
 

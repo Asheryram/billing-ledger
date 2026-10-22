@@ -11,7 +11,7 @@
 //
 // What each stage blocks is the client app's decision (see its licence guard);
 // this file only says which stage a subscription is in and when it changes.
-const { addDays, addInterval, daysBetween, toDate } = require('./time');
+const { addDays, addInterval, addMonths, daysBetween, toDate } = require('./time');
 
 const STAGES = ['active', 'grace', 'restricted', 'suspended'];
 
@@ -53,6 +53,14 @@ function computeStage(sub, now) {
 
   if (FREE_MODES.includes(sub.mode)) return { ...base, stage: 'active', exempt: true };
 
+  // A cancelled subscription that has reached its end. 'release': the client no longer
+  // needs it, so it stops counting and never limits the app. 'pause': the app itself was
+  // cancelled, so it stops.
+  if (sub.ends_at && at.getTime() >= toDate(sub.ends_at).getTime()) {
+    if (sub.end_effect === 'pause') return { ...base, stage: 'suspended', ended: true };
+    return { ...base, stage: 'active', exempt: true, ended: true };
+  }
+
   let stage;
   if (at.getTime() < dueAt.getTime()) stage = 'active';
   else if (at.getTime() < graceEndsAt.getTime()) stage = 'grace';
@@ -66,7 +74,8 @@ function computeStage(sub, now) {
 // message that matches today, never a burst of the ones they missed. The caller
 // records what it sent, so a notice goes out once per billing period.
 function currentNotice(sub, info, now) {
-  if (info.exempt) return null;
+  // Nothing to chase once a cancellation has taken effect.
+  if (info.exempt || info.ended) return null;
   const at = toDate(now);
 
   if (info.stage === 'active') {
@@ -90,14 +99,15 @@ function currentNotice(sub, info, now) {
 //
 // Depends only on its arguments (the invoice's own paid_at, never "now"), so
 // applying the same payment twice gives the same answer.
-function computeNewPaidThrough({ dueAt, invoicePeriodEnd, paidAt, interval, graceDays }) {
+function computeNewPaidThrough({ dueAt, invoicePeriodEnd, paidAt, interval, graceDays, periodMonths = null }) {
   const continuityCutoff = addDays(dueAt, Math.max(0, Number(graceDays) || 0));
   if (toDate(paidAt).getTime() <= continuityCutoff.getTime()) {
     const periodEnd = toDate(invoicePeriodEnd);
     const due = toDate(dueAt);
     return periodEnd.getTime() > due.getTime() ? periodEnd : due;
   }
-  return addInterval(paidAt, interval);
+  // An invoice for several periods at once buys all of them, from the day it is paid.
+  return periodMonths ? addMonths(paidAt, Number(periodMonths)) : addInterval(paidAt, interval);
 }
 
 const MESSAGES = {
@@ -114,6 +124,49 @@ const MESSAGES = {
 };
 
 const SEVERITY = { active: 0, grace: 1, restricted: 2, suspended: 3 };
+
+const DEFAULT_GRACE_DAYS = 7;
+const DEFAULT_SUSPEND_AFTER_DAYS = 30;
+
+// What is still owed on an invoice, after any part payments.
+function balanceOf(invoice) {
+  return Math.max(0, Number(invoice.amount) - (Number(invoice.amount_paid) || 0));
+}
+
+// A one-time item is an open invoice with a due date and no subscription. When it is
+// allowed to limit its project, it goes through the same stages as a subscription
+// that was paid up to its due date, so every rule above applies to it unchanged.
+function isBlockingOneTime(invoice) {
+  return (
+    invoice.status === 'pending' &&
+    !invoice.subscription_id &&
+    Boolean(invoice.due_date) &&
+    Number(invoice.pauses_project) === 1
+  );
+}
+
+function oneTimeAsSubscription(invoice) {
+  const grace = invoice.grace_days === null || invoice.grace_days === undefined ? DEFAULT_GRACE_DAYS : Number(invoice.grace_days);
+  const suspend =
+    invoice.suspend_after_days === null || invoice.suspend_after_days === undefined
+      ? DEFAULT_SUSPEND_AFTER_DAYS
+      : Number(invoice.suspend_after_days);
+  return {
+    id: `invoice:${invoice.id}`,
+    invoice_id: invoice.id,
+    plan_name: invoice.description || invoice.invoice_number,
+    amount: balanceOf(invoice),
+    currency: invoice.currency,
+    billing_interval: 'once',
+    paid_through: invoice.due_date,
+    courtesy_until: null,
+    grace_days: grace,
+    suspend_after_days: suspend,
+    mode: 'auto',
+    client_name: invoice.client_name,
+    client_email: invoice.client_email,
+  };
+}
 
 /**
  * Where a PROJECT stands, from all of its subscriptions together.
@@ -163,15 +216,29 @@ function buildProjectLicensePayload(project, aggregate, { clientName, now, ttlHo
   if (worst && !aggregate.exempt) {
     const ctx = { dueDate: info.dueAt.slice(0, 10), graceDate: info.graceEndsAt.slice(0, 10) };
     message = MESSAGES[info.stage](info, ctx);
+    if (worst.sub.billing_interval === 'once') {
+      const what = `the payment for ${worst.sub.plan_name}`;
+      message = message
+        .replace('Your subscription renews on', `${what[0].toUpperCase()}${what.slice(1)} is due on`)
+        .replace('Your subscription was due', `${what[0].toUpperCase()}${what.slice(1)} was due`)
+        .replace('Your subscription is overdue', `${what[0].toUpperCase()}${what.slice(1)} is overdue`)
+        .replace('the subscription is overdue', `${what} is overdue`);
+    }
     if (aggregate.overdue.length > 1) {
       message += ` Overdue: ${aggregate.overdue.map((item) => item.sub.plan_name).join(', ')}.`;
     }
   }
 
   const nameOf = new Map(aggregate.items.map(({ sub }) => [sub.id, sub.plan_name]));
+  // `amount` is what is still owed, so a client app that only shows `amount` shows the
+  // right figure after a part payment; `total` and `paid` give the whole picture.
   const openInvoices = invoices.map((invoice) => ({
     number: invoice.invoice_number,
-    amount: invoice.amount,
+    amount: balanceOf(invoice),
+    total: Number(invoice.amount),
+    paid: Number(invoice.amount_paid) || 0,
+    oneTime: !invoice.subscription_id,
+    pausesProject: !invoice.subscription_id ? Number(invoice.pauses_project) === 1 : true,
     currency: invoice.currency,
     dueDate: invoice.due_date || null,
     periodStart: invoice.period_start || null,
@@ -181,8 +248,9 @@ function buildProjectLicensePayload(project, aggregate, { clientName, now, ttlHo
     payUrl: base ? `${base.replace(/\/$/, '')}/pay/${invoice.id}` : null,
   }));
 
-  // The most useful single link: the invoice for the subscription that is furthest behind.
-  const first = invoices.find((invoice) => worst && invoice.subscription_id === worst.sub.id) || invoices[0];
+  // The most useful single link: the invoice for whatever is furthest behind.
+  const first =
+    invoices.find((invoice) => worst && (invoice.subscription_id === worst.sub.id || invoice.id === worst.sub.invoice_id)) || invoices[0];
   const root = base ? base.replace(/\/$/, '') : null;
   const payUrl = first && root ? `${root}/pay/${first.id}` : root ? `${root}/portal` : null;
 
@@ -205,8 +273,11 @@ function buildProjectLicensePayload(project, aggregate, { clientName, now, ttlHo
       stage: subInfo.exempt ? 'active' : subInfo.stage,
       dueAt: subInfo.dueAt,
       mode: sub.mode,
+      trialUntil: sub.trial_until || null,
     })),
     invoices: openInvoices,
+    // What the app shows the public while paused, in the client's own words (may be empty).
+    publicNotice: project.public_notice || '',
     payUrl,
     issuedAt: issuedAt.toISOString(),
     expiresAt: new Date(issuedAt.getTime() + ttlHours * 3600000).toISOString(),
@@ -223,6 +294,11 @@ module.exports = {
   currentNotice,
   computeNewPaidThrough,
   SEVERITY,
+  DEFAULT_GRACE_DAYS,
+  DEFAULT_SUSPEND_AFTER_DAYS,
+  balanceOf,
+  isBlockingOneTime,
+  oneTimeAsSubscription,
   aggregateProject,
   buildProjectLicensePayload,
 };

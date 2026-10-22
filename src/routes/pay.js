@@ -5,6 +5,10 @@ const db = require('../db');
 const paystack = require('../paystack');
 const { baseUrl } = require('../baseUrl');
 const { recordPayment } = require('../subscriptions');
+const { rateLimit } = require('../rateLimit');
+
+// Each start creates a Paystack transaction: a person needs a few, a script needs many.
+const startLimit = rateLimit({ windowMs: 10 * 60 * 1000, max: 20, key: (req) => req.ip });
 
 function businessName() {
   return process.env.BUSINESS_NAME || 'Your Business';
@@ -16,7 +20,7 @@ router.get('/:id', async (req, res) => {
   res.render('invoice-pay', { invoice, businessName: businessName(), error: null });
 });
 
-router.get('/:id/start', async (req, res) => {
+router.get('/:id/start', startLimit, async (req, res) => {
   const invoice = await db.getInvoice(req.params.id);
   if (!invoice) return res.status(404).render('invoice-not-found', { businessName: businessName() });
 
@@ -33,7 +37,8 @@ router.get('/:id/start', async (req, res) => {
   try {
     const data = await paystack.initializeTransaction({
       email: invoice.client_email,
-      amount: invoice.amount,
+      // What is still owed: after a part payment, only the rest is charged.
+      amount: db.invoiceBalance(invoice),
       currency: invoice.currency,
       reference,
       callback_url: `${baseUrl(req)}/pay/${invoice.id}/callback`,
@@ -59,7 +64,7 @@ router.get('/:id/callback', async (req, res) => {
   try {
     if (reference) {
       const data = await paystack.verifyTransaction(reference);
-      if (data.status === 'success' && data.amount === invoice.amount && (!data.currency || data.currency === invoice.currency)) {
+      if (data.status === 'success' && data.amount === db.invoiceBalance(invoice) && (!data.currency || data.currency === invoice.currency)) {
         await recordPayment(invoice, reference, { base: baseUrl(req), via: 'paystack', paidAt: data.paid_at });
       }
     }

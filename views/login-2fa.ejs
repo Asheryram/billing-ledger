@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Sign-in code</title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+  <div class="container narrow">
+    <div class="card">
+      <p class="brand-mark"><%= businessName %></p>
+      <h1>Enter your code</h1>
+      <p class="subtitle">Open your authenticator app and type the 6 digits it shows for <%= businessName %>.</p>
+      <% if (error) { %><p class="error"><%= error %></p><% } %>
+      <form method="POST" action="/admin/login/2fa">
+        <label>Code
+          <input type="text" name="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9 ]{6,7}" maxlength="7" required autofocus>
+        </label>
+        <button type="submit" style="width:100%">Continue</button>
+      </form>
+      <p style="text-align:center;margin-top:16px;margin-bottom:0"><a href="/admin/login" style="font-size:0.85rem">Start again</a></p>
+    </div>
+  </div>
+</body>
+</html>

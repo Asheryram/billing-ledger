@@ -42,13 +42,17 @@ router.post('/paystack', express.raw({ type: '*/*' }), async (req, res) => {
     if (!invoice && metadata && metadata.invoice_id) invoice = await db.getInvoice(metadata.invoice_id);
     if (!invoice) return res.sendStatus(200); // not one of ours
 
-    if (amount !== invoice.amount || (currency && currency !== invoice.currency)) {
+    // The invoice's balance, which is its full amount unless part of it was already paid.
+    const owed = db.invoiceBalance(invoice);
+    // Already settled (paid, or paid and since refunded): a repeat of an old event.
+    if (invoice.status === 'paid' || invoice.status === 'refunded') return res.sendStatus(200);
+    if (amount !== owed || (currency && currency !== invoice.currency)) {
       // Real money, wrong amount. Never guess; tell a human.
       await sendAdminEmail({
         subject: `Payment does not match invoice ${invoice.invoice_number}`,
         text:
           `Paystack reported ${(amount / 100).toFixed(2)} ${currency || ''} (reference ${reference}) ` +
-          `for ${invoice.invoice_number}, which is for ${(invoice.amount / 100).toFixed(2)} ${invoice.currency}. ` +
+          `for ${invoice.invoice_number}, which has ${(owed / 100).toFixed(2)} ${invoice.currency} outstanding. ` +
           `The invoice has NOT been marked paid. Check it in your Paystack dashboard.`,
       });
       return res.sendStatus(200);
@@ -58,6 +62,15 @@ router.post('/paystack', express.raw({ type: '*/*' }), async (req, res) => {
     return res.sendStatus(200);
   } catch (err) {
     console.error('Webhook processing failed:', err.message);
+    // Paystack will retry, but a human should know a payment is stuck.
+    try {
+      await sendAdminEmail({
+        subject: 'A Paystack payment could not be recorded',
+        text: `Processing a Paystack webhook failed: ${err.message}. Paystack will retry it, and the daily job checks pending payments too. If this repeats, check the logs.`,
+      });
+    } catch (mailErr) {
+      console.error('Could not email the admin about it:', mailErr.message);
+    }
     return res.sendStatus(500);
   }
 });

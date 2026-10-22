@@ -35,8 +35,9 @@
           </div>
         </details>
 
-        <% const totalPaid = invoices.filter(i => i.status === 'paid').reduce((s, i) => s + i.amount, 0);
-           const totalOutstanding = invoices.filter(i => i.status === 'pending').reduce((s, i) => s + i.amount, 0); %>
+        <% const totalPaid = invoices.filter(i => (i.status === 'paid' || i.status === 'refunded') && !i.waived_reason).reduce((s, i) => s + i.amount - (Number(i.refunded_amount) || 0), 0)
+             + invoices.filter(i => i.status === 'pending').reduce((s, i) => s + (Number(i.amount_paid) || 0), 0);
+           const totalOutstanding = invoices.filter(i => i.status === 'pending').reduce((s, i) => s + i.amount - (Number(i.amount_paid) || 0), 0); %>
         <div class="card">
           <div class="stat-row">
             <div class="stat">
@@ -51,7 +52,47 @@
               <div class="stat-label">Projects</div>
               <div class="stat-value"><%= projects.length %></div>
             </div>
+            <div class="stat">
+              <div class="stat-label">Account credit</div>
+              <div class="stat-value"><%= money(typeof creditBalance === 'number' ? creditBalance : 0) %> <%= currency %></div>
+            </div>
           </div>
+        </div>
+
+        <div class="card">
+          <h2>Account credit</h2>
+          <% if (error) { %><p class="badge badge-canceled" style="display:block;padding:10px 12px;margin-bottom:12px"><%= error %></p><% } %>
+          <p class="muted" style="margin-top:0">Overpayments land here, and so does any credit you give. It pays the client's invoices automatically, oldest first, and is never counted as income twice.</p>
+          <details class="edit-project">
+            <summary>Give credit</summary>
+            <div class="edit-form">
+              <form method="POST" action="/admin/clients/<%= clientRecord.id %>/credit">
+                <label>Amount (<%= currency %>)
+                  <input type="number" name="amount" min="0.01" step="0.01" required>
+                </label>
+                <label>Reason
+                  <input type="text" name="reason" required placeholder="e.g. Goodwill after the outage on 3 Nov">
+                </label>
+                <button type="submit" class="btn-sm">Add credit</button>
+              </form>
+            </div>
+          </details>
+          <% if (typeof creditEntries !== 'undefined' && creditEntries.length) { %>
+            <div class="table-wrap">
+              <table>
+                <thead><tr><th>Date</th><th>What</th><th>Amount</th></tr></thead>
+                <tbody>
+                  <% creditEntries.forEach(entry => { %>
+                    <tr>
+                      <td><%= String(entry.created_at).slice(0, 10) %></td>
+                      <td><%= { overpayment: 'Overpayment', credit_note: 'Credit given', applied: 'Used on an invoice', returned: 'Returned' }[entry.kind] || entry.kind %><% if (entry.note) { %><div class="muted" style="font-size:0.8rem"><%= entry.note %></div><% } %></td>
+                      <td><%= entry.amount < 0 ? '-' : '+' %><%= money(Math.abs(entry.amount)) %> <%= entry.currency %></td>
+                    </tr>
+                  <% }) %>
+                </tbody>
+              </table>
+            </div>
+          <% } %>
         </div>
 
         <div class="card">
@@ -107,6 +148,37 @@ LICENSE_PUBLIC_KEY=<%= publicKey %></pre>
                     </form>
                   </div>
                 </details>
+                <details class="edit-project">
+                  <summary>Billing settings</summary>
+                  <div class="edit-form">
+                    <p class="muted">The timings new subscriptions and one-time items for this project start with (leave blank for 7, 30 and 14), and who else gets its billing emails.</p>
+                    <form method="POST" action="/admin/clients/<%= clientRecord.id %>/projects/<%= p.id %>/billing">
+                      <label>Grace days
+                        <input type="number" name="graceDays" min="0" max="90" value="<%= p.default_grace_days ?? '' %>" placeholder="7">
+                      </label>
+                      <label>Fully paused after (days past due)
+                        <input type="number" name="suspendAfterDays" min="0" max="365" value="<%= p.default_suspend_after_days ?? '' %>" placeholder="30">
+                      </label>
+                      <label>Invoice this many days before renewal
+                        <input type="number" name="invoiceLeadDays" min="0" max="60" value="<%= p.default_invoice_lead_days ?? '' %>" placeholder="14">
+                      </label>
+                      <label>Also send billing emails to
+                        <input type="text" name="billingEmails" value="<%= p.billing_emails || '' %>" placeholder="accounts@client.com, cfo@client.com">
+                      </label>
+                      <label>Text or WhatsApp reminders to (once something is overdue; needs SMS set up)
+                        <input type="text" name="smsNumbers" value="<%= p.sms_numbers || '' %>" placeholder="+233241234567">
+                      </label>
+                      <label>A note added to every billing email for this project
+                        <input type="text" name="noticeNote" value="<%= p.notice_note || '' %>" placeholder="e.g. Bank transfer: GCB 1234567, ref your invoice number">
+                      </label>
+                      <label>What the app tells the public while it is paused
+                        <input type="text" name="publicNotice" value="<%= p.public_notice || '' %>" placeholder="e.g. We are updating our service and will be back shortly.">
+                      </label>
+                      <button type="submit" class="btn-sm">Save billing settings</button>
+                    </form>
+                  </div>
+                </details>
+                <p style="margin:8px 0 0;font-size:0.85rem"><a href="/admin/projects/<%= p.id %>">Full billing history &#8594;</a></p>
               </div>
             <% }) %>
           <% } %>

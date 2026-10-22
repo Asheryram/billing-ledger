@@ -15,8 +15,11 @@
       <% if (notice) { %><p class="notice"><%= notice %></p><% } %>
       <% if (error) { %><p class="error"><%= error %></p><% } %>
       <form method="POST" action="/admin/login">
+        <label>Email (leave blank if you are the owner)
+          <input type="email" name="email" autocomplete="username">
+        </label>
         <label>Password
-          <input type="password" name="password" required autofocus>
+          <input type="password" name="password" required autofocus autocomplete="current-password">
         </label>
         <button type="submit" style="width:100%">Log in</button>
       </form>

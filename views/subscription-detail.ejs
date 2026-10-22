@@ -40,7 +40,7 @@
             <div class="stat">
               <div class="stat-label">Renewal</div>
               <div class="stat-value"><%= money(sub.amount) %> <%= currency %></div>
-              <div class="muted" style="margin-top:4px"><%= sub.billing_interval %></div>
+              <div class="muted" style="margin-top:4px"><%= intervalLabel(sub.billing_interval) %></div>
             </div>
           </div>
           <% if (sub.mode !== 'auto') { %>
@@ -100,6 +100,143 @@ LICENSE_PUBLIC_KEY=<%= publicKey %></pre>
                 <button type="submit" class="btn-sm" <%= sub.open_invoice_id ? 'disabled' : '' %>>
                   <%= sub.open_invoice_id ? 'There is already an unpaid invoice' : 'Create and email the invoice' %>
                 </button>
+              </form>
+            </div>
+          </details>
+
+          <% if (sub.ends_at || sub.mode === 'canceled') { %>
+            <details class="edit-project" open>
+              <summary>Reactivate</summary>
+              <div class="edit-form">
+                <p class="muted"><% if (sub.ends_at) { %>Cancelled: it ends (or ended) on <%= sub.ends_at.slice(0, 10) %>, and then <%= sub.end_effect === 'pause' ? 'the app pauses' : 'it stops counting' %>.<% } else { %>Cancelled.<% } %> Bring it back from a date it is already paid up to, or bill it from today.</p>
+                <form method="POST" action="/admin/subscriptions/<%= sub.id %>/reactivate">
+                  <label>Paid up to (leave blank to bill from today)
+                    <input type="date" name="paidThrough">
+                  </label>
+                  <label style="display:flex;gap:8px;align-items:center">
+                    <input type="checkbox" name="billNow" value="1" style="width:auto">
+                    Invoice the next period now
+                  </label>
+                  <label>Reactivation fee (<%= currency %>, optional)
+                    <input type="number" name="fee" min="0" step="0.01">
+                  </label>
+                  <label>Reason
+                    <input type="text" name="reason" required>
+                  </label>
+                  <button type="submit" class="btn-sm">Reactivate</button>
+                </form>
+              </div>
+            </details>
+          <% } else { %>
+            <details class="edit-project">
+              <summary>Cancel</summary>
+              <div class="edit-form">
+                <p class="muted">No more renewal invoices. Choose when it ends and what happens to the app then.</p>
+                <form method="POST" action="/admin/subscriptions/<%= sub.id %>/cancel" onsubmit="return confirm('Cancel this subscription?')">
+                  <label>Ends
+                    <select name="when">
+                      <option value="term_end">When the paid time runs out (<%= view.dueAt.slice(0, 10) %>)</option>
+                      <option value="now">Now</option>
+                    </select>
+                  </label>
+                  <label>Then
+                    <select name="effect">
+                      <option value="release">It stops counting: the app keeps running (a service they no longer need)</option>
+                      <option value="pause">The app pauses (the app itself is cancelled)</option>
+                    </select>
+                  </label>
+                  <label>Final invoice (<%= currency %>, optional)
+                    <input type="number" name="finalAmount" min="0" step="0.01">
+                  </label>
+                  <label>Reason
+                    <input type="text" name="reason" required>
+                  </label>
+                  <button type="submit" class="btn-danger btn-sm">Cancel subscription</button>
+                </form>
+              </div>
+            </details>
+          <% } %>
+
+          <details class="edit-project" <%= charges.length ? 'open' : '' %>>
+            <summary>Extra charges on the next renewal<%= charges.length ? ` (${charges.length})` : '' %></summary>
+            <div class="edit-form">
+              <p class="muted">Usage or an add-on. It goes on the next renewal invoice, once, at the price you enter.</p>
+              <% charges.forEach(charge => { %>
+                <form method="POST" action="/admin/subscriptions/<%= sub.id %>/charges/<%= charge.id %>/remove" style="display:flex;gap:8px;align-items:center;margin-bottom:6px">
+                  <span><%= charge.description %>: <%= money(charge.amount) %> <%= sub.currency %></span>
+                  <button type="submit" class="btn-secondary btn-sm">Remove</button>
+                </form>
+              <% }) %>
+              <form method="POST" action="/admin/subscriptions/<%= sub.id %>/charge">
+                <label>What for
+                  <input type="text" name="description" required placeholder="e.g. 2,000 extra SMS">
+                </label>
+                <label>Amount (<%= sub.currency %>)
+                  <input type="number" name="amount" min="0.01" step="0.01" required>
+                </label>
+                <button type="submit" class="btn-sm">Add charge</button>
+              </form>
+            </div>
+          </details>
+
+          <% if (sub.mode === 'paused') { %>
+            <details class="edit-project" open>
+              <summary>Paused<%= sub.pause_until ? ` until ${sub.pause_until.slice(0, 10)}` : '' %></summary>
+              <div class="edit-form">
+                <p class="muted">Nothing is billed or limited while paused. Time already paid for is kept for afterwards.</p>
+                <form method="POST" action="/admin/subscriptions/<%= sub.id %>/resume">
+                  <button type="submit" class="btn-sm">Resume now</button>
+                </form>
+              </div>
+            </details>
+          <% } else if (sub.mode === 'auto') { %>
+            <details class="edit-project">
+              <summary>Pause until a date</summary>
+              <div class="edit-form">
+                <p class="muted">A break (a holiday, a closed season). Nothing is billed or limited until then, and the time already paid for is kept for afterwards. It resumes on its own.</p>
+                <form method="POST" action="/admin/subscriptions/<%= sub.id %>/pause">
+                  <label>Resume on
+                    <input type="date" name="until" required>
+                  </label>
+                  <label>Reason
+                    <input type="text" name="reason" required>
+                  </label>
+                  <button type="submit" class="btn-sm">Pause</button>
+                </form>
+              </div>
+            </details>
+          <% } %>
+
+          <details class="edit-project">
+            <summary>Bill several periods upfront</summary>
+            <div class="edit-form">
+              <p class="muted">One invoice for several periods, from the current paid through date, with an optional discount for paying ahead. Paid, it moves the subscription on by all of them.</p>
+              <form method="POST" action="/admin/subscriptions/<%= sub.id %>/upfront">
+                <label>Periods
+                  <input type="number" name="periods" min="2" max="24" value="6" required>
+                </label>
+                <label>Discount (%)
+                  <input type="number" name="discount" min="0" max="50" value="0">
+                </label>
+                <button type="submit" class="btn-sm" <%= sub.open_invoice_id ? 'disabled' : '' %>>
+                  <%= sub.open_invoice_id ? 'There is already an unpaid invoice' : 'Create and email the invoice' %>
+                </button>
+              </form>
+            </div>
+          </details>
+
+          <details class="edit-project">
+            <summary>Standing discount<%= Number(sub.discount_percent) ? ` (now ${sub.discount_percent}%)` : '' %></summary>
+            <div class="edit-form">
+              <p class="muted">Comes off every renewal invoice from the next one. The plan's price stays as it is. 0 removes it.</p>
+              <form method="POST" action="/admin/subscriptions/<%= sub.id %>/discount">
+                <label>Discount (%)
+                  <input type="number" name="percent" min="0" max="100" value="<%= Number(sub.discount_percent) || 0 %>" required>
+                </label>
+                <label>Reason
+                  <input type="text" name="reason" required placeholder="e.g. Non-profit rate">
+                </label>
+                <button type="submit" class="btn-sm">Save discount</button>
               </form>
             </div>
           </details>
@@ -169,7 +306,7 @@ LICENSE_PUBLIC_KEY=<%= publicKey %></pre>
                 </label>
                 <label>Renews
                   <select name="interval">
-                    <% intervals.forEach(i => { %><option value="<%= i %>" <%= i === sub.billing_interval ? 'selected' : '' %>><%= i %></option><% }) %>
+                    <% intervals.forEach(i => { %><option value="<%= i %>" <%= i === sub.billing_interval ? 'selected' : '' %>><%= intervalLabel(i) %></option><% }) %>
                   </select>
                 </label>
                 <label>Grace days

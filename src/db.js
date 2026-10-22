@@ -29,6 +29,15 @@ console.log(
 const INVOICE_PREFIX = process.env.INVOICE_PREFIX || 'SAGEINV';
 
 async function init() {
+  // A local file is shared with scripts and the daily job: wait a moment for a lock
+  // instead of failing at once. (Turso has no such locks and ignores this.)
+  if (!useRemote) {
+    try {
+      await client.execute('PRAGMA busy_timeout = 5000');
+    } catch (err) {
+      // Not supported here; carry on.
+    }
+  }
   await client.execute(`
     CREATE TABLE IF NOT EXISTS clients (
       id TEXT PRIMARY KEY,
@@ -274,6 +283,46 @@ async function init() {
     'ALTER TABLE projects ADD COLUMN last_seen_at TEXT',
     'ALTER TABLE projects ADD COLUMN last_seen_version TEXT',
     'ALTER TABLE projects ADD COLUMN last_seen_stage TEXT',
+    // Money already received against an invoice that is not yet fully paid.
+    'ALTER TABLE invoices ADD COLUMN amount_paid INTEGER NOT NULL DEFAULT 0',
+    // A one-time item (an invoice with a due date and no subscription) can be allowed to
+    // limit its project when it is left unpaid, on the same grace and suspend schedule.
+    'ALTER TABLE invoices ADD COLUMN pauses_project INTEGER NOT NULL DEFAULT 0',
+    'ALTER TABLE invoices ADD COLUMN grace_days INTEGER',
+    'ALTER TABLE invoices ADD COLUMN suspend_after_days INTEGER',
+    // Set when an invoice was let go without payment: closed, but never counted as income.
+    'ALTER TABLE invoices ADD COLUMN waived_reason TEXT',
+    // Money given back on a paid invoice, and how many months an invoice covers when it
+    // is for several periods at once (null means one period of its subscription).
+    'ALTER TABLE invoices ADD COLUMN refunded_amount INTEGER NOT NULL DEFAULT 0',
+    'ALTER TABLE invoices ADD COLUMN period_months INTEGER',
+    // A standing discount on every renewal invoice of a subscription, in percent.
+    'ALTER TABLE subscriptions ADD COLUMN discount_percent INTEGER NOT NULL DEFAULT 0',
+    // A cancellation: when it ends, and what happens to the app then ('release' stops it
+    // counting, 'pause' stops the app).
+    'ALTER TABLE subscriptions ADD COLUMN ends_at TEXT',
+    'ALTER TABLE subscriptions ADD COLUMN end_effect TEXT',
+    // Per project: the timings new items start with, and extra people who get its billing emails.
+    'ALTER TABLE projects ADD COLUMN default_grace_days INTEGER',
+    'ALTER TABLE projects ADD COLUMN default_suspend_after_days INTEGER',
+    'ALTER TABLE projects ADD COLUMN default_invoice_lead_days INTEGER',
+    'ALTER TABLE projects ADD COLUMN billing_emails TEXT',
+    // Tax added on top of an invoice's price, as it was when the invoice was made.
+    'ALTER TABLE invoices ADD COLUMN tax_name TEXT',
+    'ALTER TABLE invoices ADD COLUMN tax_percent REAL',
+    'ALTER TABLE invoices ADD COLUMN tax_amount INTEGER NOT NULL DEFAULT 0',
+    // A free trial, and a pause with an end date (time paid for is kept for afterwards).
+    'ALTER TABLE subscriptions ADD COLUMN trial_until TEXT',
+    'ALTER TABLE subscriptions ADD COLUMN paused_at TEXT',
+    'ALTER TABLE subscriptions ADD COLUMN pause_until TEXT',
+    // Two-factor sign-in for the owner account (the original single password).
+    'ALTER TABLE admin_credentials ADD COLUMN totp_secret TEXT',
+    'ALTER TABLE admin_credentials ADD COLUMN totp_last_counter INTEGER',
+    // Per project: numbers for text or WhatsApp reminders, a note added to its billing
+    // emails, and a short notice its app shows the public while it is paused.
+    'ALTER TABLE projects ADD COLUMN sms_numbers TEXT',
+    'ALTER TABLE projects ADD COLUMN notice_note TEXT',
+    'ALTER TABLE projects ADD COLUMN public_notice TEXT',
   ]) {
     try {
       await client.execute(stmt);
@@ -305,6 +354,99 @@ async function init() {
     CREATE UNIQUE INDEX IF NOT EXISTS idx_invoices_subscription_period
     ON invoices(subscription_id, period_start)
     WHERE subscription_id IS NOT NULL AND status != 'canceled'
+  `);
+
+  // Every amount received against an invoice, part payments included: the history behind amount_paid.
+  await client.execute(`
+    CREATE TABLE IF NOT EXISTS invoice_payments (
+      id TEXT PRIMARY KEY,
+      invoice_id TEXT NOT NULL REFERENCES invoices(id),
+      amount INTEGER NOT NULL,
+      via TEXT NOT NULL,
+      reference TEXT,
+      note TEXT,
+      paid_at TEXT NOT NULL
+    )
+  `);
+
+  // People who can sign in to the admin area besides the owner, each with a role:
+  // owner (everything), finance (billing work, not people or settings), viewer (read only).
+  await client.execute(`
+    CREATE TABLE IF NOT EXISTS admin_users (
+      id TEXT PRIMARY KEY,
+      email TEXT NOT NULL UNIQUE,
+      name TEXT NOT NULL,
+      role TEXT NOT NULL,
+      password_hash TEXT NOT NULL,
+      totp_secret TEXT,
+      totp_last_counter INTEGER,
+      disabled INTEGER NOT NULL DEFAULT 0,
+      created_at TEXT NOT NULL
+    )
+  `);
+
+  // Every change made in the admin area: who, when, from where, and what was sent.
+  await client.execute(`
+    CREATE TABLE IF NOT EXISTS audit_log (
+      id TEXT PRIMARY KEY,
+      at TEXT NOT NULL,
+      actor TEXT NOT NULL,
+      ip TEXT,
+      method TEXT NOT NULL,
+      path TEXT NOT NULL,
+      status INTEGER,
+      detail TEXT
+    )
+  `);
+
+  // Each run of a scheduled job, so a job that stopped running is noticed.
+  await client.execute(`
+    CREATE TABLE IF NOT EXISTS job_runs (
+      id TEXT PRIMARY KEY,
+      job TEXT NOT NULL,
+      started_at TEXT NOT NULL,
+      finished_at TEXT,
+      ok INTEGER,
+      summary TEXT,
+      error TEXT
+    )
+  `);
+
+  // Extra charges (usage, add-ons) waiting to go on a subscription's next renewal invoice.
+  await client.execute(`
+    CREATE TABLE IF NOT EXISTS subscription_charges (
+      id TEXT PRIMARY KEY,
+      subscription_id TEXT NOT NULL REFERENCES subscriptions(id),
+      description TEXT NOT NULL,
+      amount INTEGER NOT NULL,
+      created_at TEXT NOT NULL,
+      invoice_id TEXT
+    )
+  `);
+
+  // Each client's account credit, as a ledger: positive lines add, negative lines use it.
+  await client.execute(`
+    CREATE TABLE IF NOT EXISTS credit_entries (
+      id TEXT PRIMARY KEY,
+      client_id TEXT NOT NULL REFERENCES clients(id),
+      amount INTEGER NOT NULL,
+      currency TEXT NOT NULL,
+      kind TEXT NOT NULL,
+      note TEXT,
+      invoice_id TEXT,
+      created_at TEXT NOT NULL
+    )
+  `);
+
+  // Reminders for one-time items, each sent once: the same guard subscriptions have.
+  await client.execute(`
+    CREATE TABLE IF NOT EXISTS invoice_notices (
+      id TEXT PRIMARY KEY,
+      invoice_id TEXT NOT NULL REFERENCES invoices(id),
+      kind TEXT NOT NULL,
+      claimed_at TEXT NOT NULL,
+      UNIQUE(invoice_id, kind)
+    )
   `);
 
   // Every project is an app with its own licence key: the thing a client app asks about.
@@ -465,6 +607,23 @@ function newAppKey() {
   return `app_${crypto.randomBytes(12).toString('hex')}`;
 }
 
+// The tax rate in force, from TAX_NAME and TAX_PERCENT (none when unset).
+function taxFor(net) {
+  const percent = Number(process.env.TAX_PERCENT);
+  if (!Number.isFinite(percent) || percent <= 0) return { name: null, percent: null, amount: 0 };
+  return { name: (process.env.TAX_NAME || 'Tax').trim(), percent, amount: Math.round((net * percent) / 100) };
+}
+
+// The currencies invoices and subscriptions can be in: the default first.
+function supportedCurrencies() {
+  const fallback = process.env.DEFAULT_CURRENCY || 'GHS';
+  const listed = String(process.env.SUPPORTED_CURRENCIES || '')
+    .split(/[\s,]+/)
+    .map((code) => code.trim().toUpperCase())
+    .filter((code) => /^[A-Z]{3}$/.test(code));
+  return [...new Set([fallback, ...listed])];
+}
+
 async function createInvoice({
   clientId,
   projectId,
@@ -477,8 +636,17 @@ async function createInvoice({
   periodStart,
   periodEnd,
   dueDate,
+  pausesProject = false,
+  graceDays = null,
+  suspendAfterDays = null,
+  periodMonths = null,
+  applyTax = true,
 }) {
   const createdAt = new Date().toISOString();
+  // Tax goes on top of the price, at the rate set when the invoice is made. The invoice's
+  // amount is what the client pays, tax included; the tax is kept alongside for the record.
+  const tax = applyTax ? taxFor(amount) : { name: null, percent: null, amount: 0 };
+  amount += tax.amount;
   let lastError;
   // A collision on the invoice number just means someone else took it a moment
   // ago; look again and take the next one.
@@ -488,8 +656,9 @@ async function createInvoice({
       await client.execute({
         sql: `INSERT INTO invoices
                 (id, invoice_number, client_id, project_id, client_name, client_email, description, amount, currency,
-                 status, created_at, subscription_id, period_start, period_end, due_date)
-              VALUES (?, ? || printf('%04d', (SELECT COUNT(*) + 1 FROM invoices)), ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?)`,
+                 status, created_at, subscription_id, period_start, period_end, due_date,
+                 pauses_project, grace_days, suspend_after_days, period_months, tax_name, tax_percent, tax_amount)
+              VALUES (?, ? || printf('%04d', (SELECT COUNT(*) + 1 FROM invoices)), ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         args: [
           id,
           `${INVOICE_PREFIX}-`,
@@ -505,6 +674,13 @@ async function createInvoice({
           periodStart || null,
           periodEnd || null,
           dueDate || null,
+          pausesProject ? 1 : 0,
+          graceDays === null || graceDays === undefined ? null : Number(graceDays),
+          suspendAfterDays === null || suspendAfterDays === undefined ? null : Number(suspendAfterDays),
+          periodMonths === null || periodMonths === undefined ? null : Number(periodMonths),
+          tax.name,
+          tax.percent,
+          tax.amount,
         ],
       });
       return getInvoice(id);
@@ -524,7 +700,7 @@ async function getInvoice(id) {
   return result.rows[0];
 }
 
-const INVOICE_STATUSES = ['pending', 'paid', 'canceled'];
+const INVOICE_STATUSES = ['pending', 'paid', 'canceled', 'refunded'];
 
 async function listInvoices({ status, q, limit } = {}) {
   const conditions = [];
@@ -555,8 +731,8 @@ async function listInvoices({ status, q, limit } = {}) {
 async function getInvoiceStats() {
   const result = await client.execute(`
     SELECT
-      COALESCE(SUM(CASE WHEN status = 'paid' THEN amount ELSE 0 END), 0) AS total_paid,
-      COALESCE(SUM(CASE WHEN status = 'pending' THEN amount ELSE 0 END), 0) AS total_outstanding,
+      COALESCE(SUM(CASE WHEN status IN ('paid', 'refunded') AND waived_reason IS NULL THEN amount - refunded_amount WHEN status = 'pending' THEN amount_paid ELSE 0 END), 0) AS total_paid,
+      COALESCE(SUM(CASE WHEN status = 'pending' THEN amount - amount_paid ELSE 0 END), 0) AS total_outstanding,
       COUNT(*) AS total_count
     FROM invoices
   `);
@@ -590,20 +766,212 @@ async function logInvoiceIncome(id, note) {
     : `${invoice.invoice_number} — ${invoice.client_name}`;
   if (note) description += ` (${note})`;
 
+  // Only what is still owed is new income: any part payments were logged when they came in.
+  const remaining = invoice.amount - (Number(invoice.amount_paid) || 0);
+  if (remaining > 0) {
+    await createTransaction({
+      categoryId: category.id,
+      amount: remaining,
+      currency: invoice.currency,
+      description,
+      occurredAt: invoice.paid_at.slice(0, 10),
+      invoiceId: invoice.id,
+    });
+  }
+  await recordInvoicePaymentRow(invoice.id, remaining, invoice.paystack_reference, note || null, invoice.paid_at);
+  await client.execute({ sql: 'UPDATE invoices SET amount_paid = amount WHERE id = ?', args: [invoice.id] });
+}
+
+function paymentVia(reference) {
+  if (!reference || reference.startsWith('MANUAL-')) return 'manual';
+  if (reference.startsWith('PART-')) return 'part';
+  if (reference.startsWith('CREDIT-')) return 'credit';
+  return 'paystack';
+}
+
+async function recordInvoicePaymentRow(invoiceId, amount, reference, note, paidAt) {
+  if (!(amount > 0)) return;
+  const via = paymentVia(reference);
+  await client.execute({
+    sql: 'INSERT INTO invoice_payments (id, invoice_id, amount, via, reference, note, paid_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+    args: [generateId(), invoiceId, amount, via, reference || null, note, new Date(paidAt).toISOString()],
+  });
+}
+
+// What is still owed on an invoice.
+function invoiceBalance(invoice) {
+  return Math.max(0, invoice.amount - (Number(invoice.amount_paid) || 0));
+}
+
+// Part of an invoice paid (cash, transfer, momo sent directly). The invoice stays open,
+// and so does anything it is holding back, until the rest arrives. Refused when it would
+// cover the whole balance: that is a full payment and goes through recordPayment instead.
+async function addPartPayment(id, amount, note, paidAt = new Date(), reference = null) {
+  const when = new Date(paidAt).toISOString();
+  // The browser callback and the webhook both report the same Paystack payment: count it once.
+  if (reference) {
+    const seen = await client.execute({ sql: 'SELECT 1 FROM invoice_payments WHERE reference = ? LIMIT 1', args: [reference] });
+    if (seen.rows.length) return false;
+  }
+  const result = await client.execute({
+    sql: `UPDATE invoices SET amount_paid = amount_paid + ?
+          WHERE id = ? AND status = 'pending' AND amount_paid + ? < amount`,
+    args: [amount, id, amount],
+  });
+  if (result.rowsAffected === 0) return false;
+
+  const invoice = await getInvoice(id);
+  const category = await createCategory({ name: 'Invoicing', type: 'income' });
   await createTransaction({
     categoryId: category.id,
-    amount: invoice.amount,
+    amount,
     currency: invoice.currency,
-    description,
-    occurredAt: invoice.paid_at.slice(0, 10),
+    description: `${invoice.invoice_number} — ${invoice.client_name}: part payment${note ? ` (${note})` : ''}`,
+    occurredAt: when.slice(0, 10),
     invoiceId: invoice.id,
   });
+  await recordInvoicePaymentRow(id, amount, reference || `PART-${Date.now()}`, note || null, when);
+  return true;
+}
+
+// ---------------------------------------------------------------- client credit
+//
+// A ledger per client and currency: overpayments and credit notes add to it, invoices
+// draw from it. The balance is the sum, so it can always be explained line by line.
+
+async function creditBalance(clientId, currency) {
+  const result = await client.execute({
+    sql: 'SELECT COALESCE(SUM(amount), 0) AS balance FROM credit_entries WHERE client_id = ? AND currency = ?',
+    args: [clientId, currency],
+  });
+  return Number(result.rows[0].balance);
+}
+
+async function addCredit({ clientId, amount, currency, kind, note, invoiceId = null, at = new Date() }) {
+  if (!(amount > 0)) throw new Error('Credit must be above zero');
+  await client.execute({
+    sql: 'INSERT INTO credit_entries (id, client_id, amount, currency, kind, note, invoice_id, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+    args: [generateId(), clientId, amount, currency, kind, note || null, invoiceId, new Date(at).toISOString()],
+  });
+}
+
+async function listCreditEntries(clientId) {
+  const result = await client.execute({
+    sql: 'SELECT * FROM credit_entries WHERE client_id = ? ORDER BY created_at DESC',
+    args: [clientId],
+  });
+  return result.rows;
+}
+
+// Draws up to `amount` of the client's credit onto an invoice. The draw is written only
+// while the balance still covers it, so two invoices drawing at once can never take more
+// credit than there is. Returns what was actually used (0 when nothing was).
+async function drawCreditOntoInvoice(invoice, amount, at = new Date()) {
+  if (!(amount > 0) || !invoice.client_id) return 0;
+  const when = new Date(at).toISOString();
+  const taken = await client.execute({
+    sql: `INSERT INTO credit_entries (id, client_id, amount, currency, kind, note, invoice_id, created_at)
+          SELECT ?, ?, ?, ?, 'applied', ?, ?, ?
+          WHERE (SELECT COALESCE(SUM(amount), 0) FROM credit_entries WHERE client_id = ? AND currency = ?) >= ?`,
+    args: [generateId(), invoice.client_id, -amount, invoice.currency, `used on ${invoice.invoice_number}`, invoice.id, when, invoice.client_id, invoice.currency, amount],
+  });
+  if (taken.rowsAffected === 0) return 0;
+  const moved = await client.execute({
+    sql: `UPDATE invoices SET amount_paid = amount_paid + ? WHERE id = ? AND status = 'pending' AND amount_paid + ? <= amount`,
+    args: [amount, invoice.id, amount],
+  });
+  if (moved.rowsAffected === 0) {
+    // The invoice changed under us: give the credit back rather than lose it.
+    await addCredit({ clientId: invoice.client_id, amount, currency: invoice.currency, kind: 'returned', note: `not used on ${invoice.invoice_number}`, invoiceId: invoice.id, at });
+    return 0;
+  }
+  await recordInvoicePaymentRow(invoice.id, amount, `CREDIT-${Date.now()}`, 'from account credit', when);
+  return amount;
+}
+
+// ---------------------------------------------------------------- refunds
+
+// Money given back on a paid invoice. Never more than was received. A full refund marks
+// the invoice refunded; a partial one leaves it paid with the refunded amount on record.
+async function addRefund(id, amount, reason, at = new Date()) {
+  const result = await client.execute({
+    sql: `UPDATE invoices SET refunded_amount = refunded_amount + ?,
+                 status = CASE WHEN refunded_amount + ? >= amount THEN 'refunded' ELSE status END
+          WHERE id = ? AND status = 'paid' AND waived_reason IS NULL AND refunded_amount + ? <= amount`,
+    args: [amount, amount, id, amount],
+  });
+  if (result.rowsAffected === 0) return false;
+  const invoice = await getInvoice(id);
+  const category = await createCategory({ name: 'Refunds', type: 'expense' });
+  await createTransaction({
+    categoryId: category.id,
+    amount,
+    currency: invoice.currency,
+    description: `${invoice.invoice_number} — ${invoice.client_name}: refund (${reason})`,
+    occurredAt: new Date(at).toISOString().slice(0, 10),
+    invoiceId: invoice.id,
+  });
+  return true;
+}
+
+// Extra money that arrived with a payment, logged as income now and held for the client
+// as credit. Using that credit later is never counted as income a second time.
+async function logOverpayment(invoice, extra, at = new Date()) {
+  const category = await createCategory({ name: 'Invoicing', type: 'income' });
+  await createTransaction({
+    categoryId: category.id,
+    amount: extra,
+    currency: invoice.currency,
+    description: `${invoice.invoice_number} — ${invoice.client_name}: overpayment held as credit`,
+    occurredAt: new Date(at).toISOString().slice(0, 10),
+    invoiceId: invoice.id,
+  });
+  await addCredit({ clientId: invoice.client_id, amount: extra, currency: invoice.currency, kind: 'overpayment', note: `extra paid on ${invoice.invoice_number}`, invoiceId: invoice.id, at });
+}
+
+// Let an invoice go without payment, with a reason. It closes like a paid one (so a
+// subscription it belongs to moves on), but it is never counted as income.
+async function waiveInvoice(id, reason, at = new Date()) {
+  const result = await client.execute({
+    sql: `UPDATE invoices SET status = 'paid', paystack_reference = ?, paid_at = ?, waived_reason = ?
+          WHERE id = ? AND status = 'pending'`,
+    args: [`WAIVED-${Date.now()}`, new Date(at).toISOString(), reason, id],
+  });
+  return result.rowsAffected > 0;
+}
+
+async function listInvoicePayments(invoiceId) {
+  const result = await client.execute({
+    sql: 'SELECT * FROM invoice_payments WHERE invoice_id = ? ORDER BY paid_at',
+    args: [invoiceId],
+  });
+  return result.rows;
+}
+
+// One-time items still waiting: open invoices that are not renewals and have a due date.
+async function listOpenOneTimeInvoices() {
+  const result = await client.execute(
+    "SELECT * FROM invoices WHERE status = 'pending' AND subscription_id IS NULL AND due_date IS NOT NULL ORDER BY due_date"
+  );
+  return result.rows;
+}
+
+async function claimInvoiceNotice(invoiceId, kind, at = new Date()) {
+  const result = await client.execute({
+    sql: 'INSERT OR IGNORE INTO invoice_notices (id, invoice_id, kind, claimed_at) VALUES (?, ?, ?, ?)',
+    args: [generateId(), invoiceId, kind, new Date(at).toISOString()],
+  });
+  return result.rowsAffected > 0;
+}
+
+async function releaseInvoiceNotice(invoiceId, kind) {
+  await client.execute({ sql: 'DELETE FROM invoice_notices WHERE invoice_id = ? AND kind = ?', args: [invoiceId, kind] });
 }
 
 async function markPaid(id, reference, paidAt = new Date()) {
   const result = await client.execute({
     sql: `UPDATE invoices SET status = 'paid', paystack_reference = ?, paid_at = ?
-          WHERE id = ? AND status != 'paid'`,
+          WHERE id = ? AND status IN ('pending', 'canceled')`,
     args: [reference, new Date(paidAt).toISOString(), id],
   });
   const justPaid = result.rowsAffected > 0;
@@ -624,7 +992,7 @@ async function markPaidManually(id, note, paidAt = new Date()) {
   const reference = `MANUAL-${Date.now()}`;
   const result = await client.execute({
     sql: `UPDATE invoices SET status = 'paid', paystack_reference = ?, paid_at = ?
-          WHERE id = ? AND status != 'paid'`,
+          WHERE id = ? AND status IN ('pending', 'canceled')`,
     args: [reference, new Date(paidAt).toISOString(), id],
   });
   const justPaid = result.rowsAffected > 0;
@@ -645,8 +1013,9 @@ async function cancelInvoice(id) {
 // what actually happened (or was sent to the client), not a draft.
 async function updateInvoice(id, { description, amount }) {
   await client.execute({
-    sql: `UPDATE invoices SET description = ?, amount = ? WHERE id = ? AND status = 'pending'`,
-    args: [(description || '').trim(), amount, id],
+    // Never below what has already been paid against it.
+    sql: `UPDATE invoices SET description = ?, amount = ? WHERE id = ? AND status = 'pending' AND ? > amount_paid`,
+    args: [(description || '').trim(), amount, id, amount],
   });
 }
 
@@ -764,6 +1133,176 @@ async function updateProject(id, { name, status, link }) {
     sql: 'UPDATE projects SET name = ?, status = ?, link = ? WHERE id = ?',
     args: [trimmedName, status, (link || '').trim(), id],
   });
+}
+
+// The billing settings of a project: the timings its new items start with (null means the
+// app-wide default) and the extra addresses its billing emails go to.
+// A project changing hands (a client sold or transferred their app). Its subscriptions and
+// everything still unpaid go with it; paid invoices stay as the record of who paid them,
+// and the old client's account credit stays theirs.
+async function moveProject(projectId, toClientId) {
+  const target = await getClient(toClientId);
+  if (!target) throw new Error('Unknown client');
+  await client.batch(
+    [
+      { sql: 'UPDATE projects SET client_id = ? WHERE id = ?', args: [target.id, projectId] },
+      { sql: 'UPDATE subscriptions SET client_id = ? WHERE project_id = ?', args: [target.id, projectId] },
+      {
+        sql: "UPDATE invoices SET client_id = ?, client_name = ?, client_email = ? WHERE project_id = ? AND status = 'pending'",
+        args: [target.id, target.name, target.email, projectId],
+      },
+    ],
+    'write'
+  );
+  return target;
+}
+
+async function addSubscriptionCharge(subscriptionId, description, amount) {
+  const id = generateId();
+  await client.execute({
+    sql: 'INSERT INTO subscription_charges (id, subscription_id, description, amount, created_at) VALUES (?, ?, ?, ?, ?)',
+    args: [id, subscriptionId, description, amount, new Date().toISOString()],
+  });
+  return id;
+}
+
+async function listUnbilledCharges(subscriptionId) {
+  const result = await client.execute({
+    sql: 'SELECT * FROM subscription_charges WHERE subscription_id = ? AND invoice_id IS NULL ORDER BY created_at',
+    args: [subscriptionId],
+  });
+  return result.rows;
+}
+
+async function markChargesBilled(ids, invoiceId) {
+  for (const id of ids) {
+    await client.execute({ sql: 'UPDATE subscription_charges SET invoice_id = ? WHERE id = ? AND invoice_id IS NULL', args: [invoiceId, id] });
+  }
+}
+
+async function removeUnbilledCharge(id) {
+  await client.execute({ sql: 'DELETE FROM subscription_charges WHERE id = ? AND invoice_id IS NULL', args: [id] });
+}
+
+// The owner's two-factor settings (the owner signs in with the original single password).
+async function getOwnerSecurity() {
+  const result = await client.execute('SELECT totp_secret, totp_last_counter FROM admin_credentials WHERE id = 1');
+  return result.rows[0] || { totp_secret: null, totp_last_counter: null };
+}
+
+async function setOwnerTotp(secret) {
+  await client.execute({ sql: 'UPDATE admin_credentials SET totp_secret = ?, totp_last_counter = NULL WHERE id = 1', args: [secret] });
+}
+
+async function setOwnerTotpCounter(counter) {
+  await client.execute({ sql: 'UPDATE admin_credentials SET totp_last_counter = ? WHERE id = 1', args: [counter] });
+}
+
+const ADMIN_ROLES = ['owner', 'finance', 'viewer'];
+
+async function createAdminUser({ email, name, role, passwordHash }) {
+  const cleanEmail = String(email || '').trim().toLowerCase();
+  if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(cleanEmail)) throw new Error('Enter a valid email address.');
+  if (!ADMIN_ROLES.includes(role)) throw new Error('Choose a role.');
+  const id = generateId();
+  try {
+    await client.execute({
+      sql: 'INSERT INTO admin_users (id, email, name, role, password_hash, created_at) VALUES (?, ?, ?, ?, ?, ?)',
+      args: [id, cleanEmail, String(name || '').trim() || cleanEmail, role, passwordHash, new Date().toISOString()],
+    });
+  } catch (err) {
+    if (/UNIQUE/i.test(err.message)) throw new Error('Someone already signs in with that email.');
+    throw err;
+  }
+  return getAdminUser(id);
+}
+
+async function getAdminUser(id) {
+  const result = await client.execute({ sql: 'SELECT * FROM admin_users WHERE id = ?', args: [id] });
+  return result.rows[0];
+}
+
+async function getAdminUserByEmail(email) {
+  const result = await client.execute({ sql: 'SELECT * FROM admin_users WHERE email = ?', args: [String(email || '').trim().toLowerCase()] });
+  return result.rows[0];
+}
+
+async function listAdminUsers() {
+  const result = await client.execute('SELECT * FROM admin_users ORDER BY created_at');
+  return result.rows;
+}
+
+async function updateAdminUser(id, { role, disabled }) {
+  if (role !== undefined && !ADMIN_ROLES.includes(role)) throw new Error('Choose a role.');
+  if (role !== undefined) await client.execute({ sql: 'UPDATE admin_users SET role = ? WHERE id = ?', args: [role, id] });
+  if (disabled !== undefined) await client.execute({ sql: 'UPDATE admin_users SET disabled = ? WHERE id = ?', args: [disabled ? 1 : 0, id] });
+}
+
+async function setAdminUserPassword(id, passwordHash) {
+  await client.execute({ sql: 'UPDATE admin_users SET password_hash = ? WHERE id = ?', args: [passwordHash, id] });
+}
+
+async function setAdminUserTotp(id, secret) {
+  await client.execute({ sql: 'UPDATE admin_users SET totp_secret = ?, totp_last_counter = NULL WHERE id = ?', args: [secret, id] });
+}
+
+async function setAdminUserTotpCounter(id, counter) {
+  await client.execute({ sql: 'UPDATE admin_users SET totp_last_counter = ? WHERE id = ?', args: [counter, id] });
+}
+
+// How a project talks to its client: text or WhatsApp numbers, a note on its billing emails,
+// and what its app shows the public while paused.
+async function updateProjectMessages(id, { smsNumbers, noticeNote, publicNotice }) {
+  const clean = (value, max) => (String(value || '').trim().slice(0, max) || null);
+  await client.execute({
+    sql: 'UPDATE projects SET sms_numbers = ?, notice_note = ?, public_notice = ? WHERE id = ?',
+    args: [clean(smsNumbers, 300), clean(noticeNote, 500), clean(publicNotice, 300), id],
+  });
+}
+
+async function updateProjectBilling(id, { graceDays, suspendAfterDays, invoiceLeadDays, billingEmails }) {
+  const n = (value) => (value === null || value === undefined || value === '' ? null : Number(value));
+  const emails = String(billingEmails || '')
+    .split(/[\s,;]+/)
+    .map((email) => email.trim())
+    .filter((email) => /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email));
+  await client.execute({
+    sql: `UPDATE projects SET default_grace_days = ?, default_suspend_after_days = ?, default_invoice_lead_days = ?, billing_emails = ?
+          WHERE id = ?`,
+    args: [n(graceDays), n(suspendAfterDays), n(invoiceLeadDays), emails.join(', ') || null, id],
+  });
+}
+
+// ---------------------------------------------------------------- audit and job health
+
+async function addAudit({ actor, ip, method, path, status, detail }) {
+  await client.execute({
+    sql: 'INSERT INTO audit_log (id, at, actor, ip, method, path, status, detail) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+    args: [generateId(), new Date().toISOString(), actor, ip || null, method, path, status || null, detail || null],
+  });
+}
+
+async function listAudit(limit = 200) {
+  const result = await client.execute({ sql: 'SELECT * FROM audit_log ORDER BY at DESC LIMIT ?', args: [limit] });
+  return result.rows;
+}
+
+async function startJobRun(job) {
+  const id = generateId();
+  await client.execute({ sql: 'INSERT INTO job_runs (id, job, started_at) VALUES (?, ?, ?)', args: [id, job, new Date().toISOString()] });
+  return id;
+}
+
+async function finishJobRun(id, { ok, summary, error }) {
+  await client.execute({
+    sql: 'UPDATE job_runs SET finished_at = ?, ok = ?, summary = ?, error = ? WHERE id = ?',
+    args: [new Date().toISOString(), ok ? 1 : 0, summary ? JSON.stringify(summary).slice(0, 20000) : null, error || null, id],
+  });
+}
+
+async function lastJobRuns(job, limit = 10) {
+  const result = await client.execute({ sql: 'SELECT * FROM job_runs WHERE job = ? ORDER BY started_at DESC LIMIT ?', args: [job, limit] });
+  return result.rows;
 }
 
 // name+type is idempotent (get-or-create): re-adding "Rent"/expense, even
@@ -1234,6 +1773,45 @@ module.exports = {
   findByReference,
   markPaid,
   markPaidManually,
+  updateProjectBilling,
+  updateProjectMessages,
+  getOwnerSecurity,
+  setOwnerTotp,
+  setOwnerTotpCounter,
+  ADMIN_ROLES,
+  createAdminUser,
+  getAdminUser,
+  getAdminUserByEmail,
+  listAdminUsers,
+  updateAdminUser,
+  setAdminUserPassword,
+  setAdminUserTotp,
+  setAdminUserTotpCounter,
+  moveProject,
+  taxFor,
+  supportedCurrencies,
+  addSubscriptionCharge,
+  listUnbilledCharges,
+  markChargesBilled,
+  removeUnbilledCharge,
+  addAudit,
+  listAudit,
+  startJobRun,
+  finishJobRun,
+  lastJobRuns,
+  invoiceBalance,
+  addPartPayment,
+  creditBalance,
+  addCredit,
+  listCreditEntries,
+  drawCreditOntoInvoice,
+  addRefund,
+  logOverpayment,
+  waiveInvoice,
+  listInvoicePayments,
+  listOpenOneTimeInvoices,
+  claimInvoiceNotice,
+  releaseInvoiceNotice,
   cancelInvoice,
   updateInvoice,
   createClientRecord,

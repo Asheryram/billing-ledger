@@ -22,6 +22,9 @@
         <% if (!cronConfigured) { %>
           <p class="error"><code>CRON_SECRET</code> is not set, so the daily job (invoices, reminders, stage changes) cannot run on its own. You can still run it by hand below.</p>
         <% } %>
+        <% if (typeof jobHealth !== 'undefined' && jobHealth) { %>
+          <p class="<%= jobHealth.ok ? 'muted' : 'error' %>" style="<%= jobHealth.ok ? 'margin:0 0 12px' : '' %>">Daily job: <%= jobHealth.message %></p>
+        <% } %>
 
         <div class="card">
           <div class="stat-row">
@@ -105,7 +108,7 @@
                       <div class="muted" style="font-size:0.8rem;margin-top:3px"><%= view.exempt ? '' : view.label %></div>
                     </td>
                     <td><%= sub.paid_through.slice(0, 10) %></td>
-                    <td><%= money(sub.amount) %> <%= sub.currency %> / <%= sub.billing_interval.replace('ly', '') %></td>
+                    <td><%= money(sub.amount) %> <%= sub.currency %> / <%= intervalLabel(sub.billing_interval) %></td>
                     <td>
                       <% if (seen === null) { %>
                         <span class="muted">never</span>
@@ -159,27 +162,34 @@
               <label>Plan name
                 <input type="text" name="planName" value="Data Hub" required>
               </label>
-              <label>Amount (<%= currency %>)
+              <label>Amount
                 <input type="number" name="amount" step="0.01" min="0.01" required>
+              </label>
+              <label>Currency
+                <select name="currency"><% currencies().forEach(c => { %><option value="<%= c %>"><%= c %></option><% }) %></select>
               </label>
               <label>Renews
                 <select name="interval">
                   <% intervals.forEach(i => { %>
-                    <option value="<%= i %>"><%= i %></option>
+                    <option value="<%= i %>"><%= intervalLabel(i) %></option>
                   <% }) %>
                 </select>
+              </label>
+              <label>Free trial days (optional: starts today, the first invoice goes out before it ends)
+                <input type="number" name="trialDays" min="0" max="365" placeholder="0">
               </label>
               <label>Paid through (the date their current payment runs out)
                 <input type="date" name="paidThrough" value="<%= today %>" required>
               </label>
+              <p class="muted" style="font-size:0.82rem;margin:4px 0">Leave the three timings below blank to use the project's billing settings (or 7, 30 and 14).</p>
               <label>Grace days (everything keeps working)
-                <input type="number" name="graceDays" value="7" min="0" max="90" required>
+                <input type="number" name="graceDays" min="0" max="90" placeholder="project default">
               </label>
               <label>Suspend after (days past due)
-                <input type="number" name="suspendAfterDays" value="30" min="0" max="365" required>
+                <input type="number" name="suspendAfterDays" min="0" max="365" placeholder="project default">
               </label>
               <label>Invoice this many days before it renews
-                <input type="number" name="invoiceLeadDays" value="14" min="0" max="60" required>
+                <input type="number" name="invoiceLeadDays" min="0" max="60" placeholder="project default">
               </label>
               <label style="flex-direction:row;align-items:center;gap:8px">
                 <input type="checkbox" name="autoInvoice" checked style="width:auto">

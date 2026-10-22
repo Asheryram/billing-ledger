@@ -1,0 +1,94 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>People | <%= businessName %></title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+  <div class="app-shell">
+    <%- include('partials/sidebar', { active: 'users' }) %>
+    <main class="app-main">
+      <div class="container">
+        <h1>People</h1>
+        <p class="muted">Who else can sign in here. <strong>Finance</strong> can do all billing work but not manage people. <strong>Viewer</strong> can look at everything and change nothing. Everything anyone does is in the audit log under their email.</p>
+        <% if (msg) { %><p class="notice"><%= msg %></p><% } %>
+        <% if (err) { %><p class="error"><%= err %></p><% } %>
+
+        <div class="card">
+          <h2>Add someone</h2>
+          <form method="POST" action="/admin/users">
+            <label>Email
+              <input type="email" name="email" required>
+            </label>
+            <label>Name
+              <input type="text" name="name">
+            </label>
+            <label>Role
+              <select name="role">
+                <% roles.forEach(r => { %><option value="<%= r %>" <%= r === 'viewer' ? 'selected' : '' %>><%= r %></option><% }) %>
+              </select>
+            </label>
+            <label>Starting password (at least 10 characters; they can change it)
+              <input type="text" name="password" minlength="10" required autocomplete="off">
+            </label>
+            <button type="submit" class="btn-sm">Add</button>
+          </form>
+        </div>
+
+        <div class="card">
+          <h2>Everyone</h2>
+          <% if (users.length === 0) { %>
+            <p class="empty-state">Only you, the owner, so far.</p>
+          <% } else { %>
+            <div class="table-wrap">
+              <table>
+                <thead><tr><th>Who</th><th>Role</th><th>Two-factor</th><th>Status</th><th></th></tr></thead>
+                <tbody>
+                  <% users.forEach(u => { %>
+                    <tr>
+                      <td><%= u.name %><div class="muted" style="font-size:0.8rem"><%= u.email %></div></td>
+                      <td>
+                        <form method="POST" action="/admin/users/<%= u.id %>" style="display:flex;gap:6px">
+                          <input type="hidden" name="action" value="role">
+                          <select name="role"><% roles.forEach(r => { %><option value="<%= r %>" <%= r === u.role ? 'selected' : '' %>><%= r %></option><% }) %></select>
+                          <button type="submit" class="btn-secondary btn-sm">Save</button>
+                        </form>
+                      </td>
+                      <td><%= u.totp_secret ? 'On' : 'Off' %></td>
+                      <td><%= u.disabled ? 'Disabled' : 'Active' %></td>
+                      <td>
+                        <form method="POST" action="/admin/users/<%= u.id %>" style="display:inline-block">
+                          <input type="hidden" name="action" value="<%= u.disabled ? 'enable' : 'disable' %>">
+                          <button type="submit" class="btn-secondary btn-sm"><%= u.disabled ? 'Enable' : 'Disable' %></button>
+                        </form>
+                        <% if (u.totp_secret) { %>
+                          <form method="POST" action="/admin/users/<%= u.id %>" style="display:inline-block" onsubmit="return confirm('Reset their two-factor sign-in? They will set it up again.')">
+                            <input type="hidden" name="action" value="reset-2fa">
+                            <button type="submit" class="btn-secondary btn-sm">Reset two-factor</button>
+                          </form>
+                        <% } %>
+                        <details class="edit-project" style="display:inline-block">
+                          <summary>New password</summary>
+                          <div class="edit-form">
+                            <form method="POST" action="/admin/users/<%= u.id %>">
+                              <input type="hidden" name="action" value="password">
+                              <input type="text" name="password" minlength="10" required autocomplete="off">
+                              <button type="submit" class="btn-sm">Set</button>
+                            </form>
+                          </div>
+                        </details>
+                      </td>
+                    </tr>
+                  <% }) %>
+                </tbody>
+              </table>
+            </div>
+          <% } %>
+        </div>
+      </div>
+    </main>
+  </div>
+</body>
+</html>

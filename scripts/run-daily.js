@@ -8,7 +8,7 @@
 // PUBLIC_URL (this app's public address) is what the links in the emails use.
 require('dotenv').config();
 const db = require('../src/db');
-const { runDaily } = require('../src/subscriptions');
+const { runDailyRecorded: runDaily } = require('../src/subscriptions');
 
 const args = process.argv.slice(2);
 const dryRun = args.includes('--dry');

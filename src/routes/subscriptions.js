@@ -67,6 +67,7 @@ async function renderList(req, res, extra = {}) {
       intervals: Object.keys(INTERVALS),
       selectedClient: typeof req.query.client === 'string' ? req.query.client : '',
       keyConfigured: Boolean(loadPrivateKey()),
+      jobHealth: await service.dailyJobHealth(now),
       cronConfigured: Boolean(process.env.CRON_SECRET),
       msg: typeof req.query.msg === 'string' ? req.query.msg : '',
       err: typeof req.query.err === 'string' ? req.query.err : '',
@@ -88,18 +89,21 @@ router.post('/', async (req, res) => {
   const amountNum = parseFloat(b.amount);
   const interval = b.interval;
   const paidThrough = parseDateInput(b.paidThrough);
-  const graceDays = whole(b.graceDays, 0, 90);
-  const suspendAfterDays = whole(b.suspendAfterDays, 0, 365);
-  const invoiceLeadDays = whole(b.invoiceLeadDays, 0, 60);
+  // A blank timing takes the project's billing setting, or the app-wide default.
+  const blank = (value) => value === undefined || value === null || String(value).trim() === '';
+  const typed = {
+    grace: blank(b.graceDays) ? undefined : whole(b.graceDays, 0, 90),
+    suspend: blank(b.suspendAfterDays) ? undefined : whole(b.suspendAfterDays, 0, 365),
+    lead: blank(b.invoiceLeadDays) ? undefined : whole(b.invoiceLeadDays, 0, 60),
+  };
 
   if (!planName) return back(res, null, { err: 'Give the plan a name.' });
   if (!amountNum || amountNum <= 0) return back(res, null, { err: 'Enter an amount above zero.' });
   if (!INTERVALS[interval]) return back(res, null, { err: 'Choose how often it renews.' });
   if (!paidThrough) return back(res, null, { err: 'Enter the paid through date as a real date.' });
-  if (graceDays === null || suspendAfterDays === null || invoiceLeadDays === null) {
+  if (typed.grace === null || typed.suspend === null || typed.lead === null) {
     return back(res, null, { err: 'Grace, suspend and invoice lead days must be whole numbers in range.' });
   }
-  if (suspendAfterDays < graceDays) return back(res, null, { err: 'Suspension cannot come before the end of grace.' });
 
   // A subscription is for one app, and an app is a project under the client (a client
   // can have several, each with its own subscription and its own invoices). So a project
@@ -116,20 +120,37 @@ router.post('/', async (req, res) => {
     projectId = project.id;
   }
 
+  const projectRow = await db.getProject(projectId);
+  const pick = (value, projectValue, fallback) => (value !== undefined ? value : projectValue ?? fallback);
+  const graceDays = pick(typed.grace, projectRow.default_grace_days, 7);
+  const suspendAfterDays = Math.max(graceDays, pick(typed.suspend, projectRow.default_suspend_after_days, 30));
+  const invoiceLeadDays = pick(typed.lead, projectRow.default_invoice_lead_days, 14);
+
+  // A free trial starts today and the first invoice goes out before it ends, as usual.
+  const trialDays = blank(b.trialDays) ? 0 : whole(b.trialDays, 0, 365);
+  if (trialDays === null) return back(res, null, { err: 'Free trial days must be a whole number up to 365.' });
+  const start = trialDays > 0 ? addDays(new Date(), trialDays) : paidThrough;
+  const currency = db.supportedCurrencies().includes(b.currency) ? b.currency : process.env.DEFAULT_CURRENCY || 'GHS';
+
   const sub = await store.createSubscription({
     clientId: clientRecord.id,
     projectId,
     planName,
     amount: Math.round(amountNum * 100),
-    currency: process.env.DEFAULT_CURRENCY || 'GHS',
+    currency,
     interval,
-    paidThrough: paidThrough.toISOString(),
+    paidThrough: start.toISOString(),
     graceDays,
     suspendAfterDays,
     invoiceLeadDays,
     autoInvoice: b.autoInvoice === 'on',
     note: (b.note || '').trim(),
   });
+
+  if (trialDays > 0) {
+    await store.updateSubscription(sub.id, { trial_until: start.toISOString() });
+    await store.addEvent(sub.id, 'trial', `${trialDays} day free trial, to ${isoDate(start)}`);
+  }
 
   // If the renewal is already inside its invoicing window, invoice it now
   // instead of leaving the first one for tomorrow's job.
@@ -148,7 +169,7 @@ router.post('/run', async (req, res) => {
   if (asOf && !dryRun) return back(res, null, { err: 'Choosing a date only works as a dry run.' });
 
   try {
-    const summary = await service.runDaily({ now: asOf || new Date(), base: baseUrl(req), dryRun });
+    const summary = await service.runDailyRecorded({ now: asOf || new Date(), base: baseUrl(req), dryRun });
     await renderList(req, res, { summary });
   } catch (err) {
     console.error('Manual run failed:', err);
@@ -182,6 +203,7 @@ router.get('/:id', async (req, res) => {
       sub,
       view: service.describe(sub, now),
       events,
+      charges: await db.listUnbilledCharges(sub.id),
       invoices,
       projects,
       intervals: Object.keys(INTERVALS),
@@ -286,6 +308,99 @@ router.post('/:id/paid-through', async (req, res) => {
   await store.updateSubscription(sub.id, { paid_through: date.toISOString(), courtesy_until: null });
   await store.addEvent(sub.id, 'paid_through_set', `${isoDate(sub.paid_through)} to ${isoDate(date)}. ${reason}`);
   back(res, sub.id, { msg: `Paid through ${isoDate(date)}.` });
+});
+
+router.post('/:id/cancel', async (req, res) => {
+  const sub = await store.getSubscription(req.params.id);
+  if (!sub) return res.status(404).send('Subscription not found');
+  const finalAmount = req.body.finalAmount ? Math.round(parseFloat(req.body.finalAmount) * 100) : 0;
+  if (Number.isNaN(finalAmount) || finalAmount < 0) return back(res, sub.id, { err: 'The final invoice amount is not valid.' });
+  const result = await service.cancelSubscription(sub, {
+    when: req.body.when,
+    effect: req.body.effect,
+    finalAmount,
+    reason: req.body.reason,
+    base: baseUrl(req),
+  });
+  if (!result.ok) return back(res, sub.id, { err: result.reason });
+  back(res, sub.id, { msg: `Cancelled. It ends ${isoDate(result.endsAt)}.` });
+});
+
+router.post('/:id/reactivate', async (req, res) => {
+  const sub = await store.getSubscription(req.params.id);
+  if (!sub) return res.status(404).send('Subscription not found');
+  const paidThrough = req.body.paidThrough ? parseDateInput(req.body.paidThrough) : null;
+  if (req.body.paidThrough && !paidThrough) return back(res, sub.id, { err: 'Enter a real date.' });
+  const fee = req.body.fee ? Math.round(parseFloat(req.body.fee) * 100) : 0;
+  if (Number.isNaN(fee) || fee < 0) return back(res, sub.id, { err: 'The reactivation fee is not valid.' });
+  const result = await service.reactivateSubscription(sub, {
+    paidThrough,
+    billNow: req.body.billNow === '1',
+    fee,
+    reason: req.body.reason,
+    base: baseUrl(req),
+  });
+  if (!result.ok) return back(res, sub.id, { err: result.reason });
+  back(res, sub.id, { msg: 'Reactivated.' });
+});
+
+router.post('/:id/pause', async (req, res) => {
+  const sub = await store.getSubscription(req.params.id);
+  if (!sub) return res.status(404).send('Subscription not found');
+  const result = await service.pauseSubscription(sub, { until: parseDateInput(req.body.until), reason: req.body.reason });
+  if (!result.ok) return back(res, sub.id, { err: result.reason });
+  back(res, sub.id, { msg: `Paused until ${req.body.until}. Paid time is kept for afterwards.` });
+});
+
+router.post('/:id/resume', async (req, res) => {
+  const sub = await store.getSubscription(req.params.id);
+  if (!sub) return res.status(404).send('Subscription not found');
+  const result = await service.resumeSubscription(sub, { why: 'resumed early' });
+  if (!result.ok) return back(res, sub.id, { err: result.reason });
+  back(res, sub.id, { msg: `Resumed, paid through ${isoDate(result.paidThrough)}.` });
+});
+
+// Usage or an add-on: goes on the next renewal invoice, once.
+router.post('/:id/charge', async (req, res) => {
+  const sub = await store.getSubscription(req.params.id);
+  if (!sub) return res.status(404).send('Subscription not found');
+  const description = (req.body.description || '').trim();
+  const amount = Math.round(parseFloat(req.body.amount) * 100);
+  if (!description) return back(res, sub.id, { err: 'Say what the charge is for.' });
+  if (!(amount > 0)) return back(res, sub.id, { err: 'Enter an amount above zero.' });
+  await db.addSubscriptionCharge(sub.id, description, amount);
+  await store.addEvent(sub.id, 'charge_added', `${description}, ${(amount / 100).toFixed(2)} ${sub.currency}, on the next renewal`);
+  back(res, sub.id, { msg: 'Added. It goes on the next renewal invoice.' });
+});
+
+router.post('/:id/charges/:chargeId/remove', async (req, res) => {
+  const sub = await store.getSubscription(req.params.id);
+  if (!sub) return res.status(404).send('Subscription not found');
+  await db.removeUnbilledCharge(req.params.chargeId);
+  back(res, sub.id, { msg: 'Charge removed.' });
+});
+
+router.post('/:id/upfront', async (req, res) => {
+  const sub = await store.getSubscription(req.params.id);
+  if (!sub) return res.status(404).send('Subscription not found');
+  const result = await service.createMultiPeriodInvoice(sub, whole(req.body.periods, 2, 24), {
+    discountPercent: whole(req.body.discount || '0', 0, 50) ?? -1,
+    base: baseUrl(req),
+  });
+  if (!result.ok) return back(res, sub.id, { err: result.reason });
+  back(res, sub.id, { msg: `Invoice ${result.invoice.invoice_number} created and emailed to the client.` });
+});
+
+router.post('/:id/discount', async (req, res) => {
+  const sub = await store.getSubscription(req.params.id);
+  if (!sub) return res.status(404).send('Subscription not found');
+  const percent = whole(req.body.percent, 0, 100);
+  const reason = (req.body.reason || '').trim();
+  if (percent === null) return back(res, sub.id, { err: 'The discount must be a whole number from 0 to 100.' });
+  if (reason.length < 3) return back(res, sub.id, { err: 'Write a short reason, so you remember why.' });
+  await store.updateSubscription(sub.id, { discount_percent: percent });
+  await store.addEvent(sub.id, 'discount', `${Number(sub.discount_percent) || 0}% to ${percent}%. ${reason}`);
+  back(res, sub.id, { msg: percent ? `${percent}% comes off every renewal from the next invoice.` : 'Discount removed.' });
 });
 
 router.post('/:id/renewal-invoice', async (req, res) => {

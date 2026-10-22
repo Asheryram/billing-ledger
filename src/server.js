@@ -2,6 +2,8 @@ require('dotenv').config();
 
 const path = require('path');
 const express = require('express');
+// Before any router is built: failures in async routes become error pages, not crashes.
+const { errorPage } = require('./asyncErrors');
 const cookieSession = require('cookie-session');
 
 const db = require('./db');
@@ -16,6 +18,10 @@ const portalRouter = require('./routes/portal');
 const subscriptionsRouter = require('./routes/subscriptions');
 const licenseRouter = require('./routes/license');
 const cronRouter = require('./routes/cron');
+const reportsRouter = require('./routes/reports');
+const { auditAdminChanges } = require('./audit');
+const accessRouter = require('./routes/access');
+const { enforceRole } = require('./middleware/auth');
 
 const REQUIRED_ENV = ['PAYSTACK_SECRET_KEY', 'SESSION_SECRET'];
 const missing = REQUIRED_ENV.filter((key) => !process.env[key]);
@@ -46,6 +52,8 @@ app.use('/static', express.static(path.join(__dirname, '..', 'public')));
 // Available in every template without importing anything — money amounts
 // are stored in the smallest currency unit (cents/pesewas), and this is the
 // one place that turns them into a comma-formatted display string.
+app.locals.intervalLabel = (interval) => require('./licensing/time').INTERVAL_LABELS[interval] || interval;
+app.locals.currencies = () => db.supportedCurrencies();
 app.locals.money = (amountInSmallestUnit) =>
   (amountInSmallestUnit / 100).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 
@@ -98,10 +106,21 @@ app.use(async (req, res, next) => {
 // shortcut into the admin area (that's reached directly at /admin by the one
 // person who already knows it exists).
 app.get('/', (req, res) => res.render('home-public', { businessName: process.env.BUSINESS_NAME || 'Your Business' }));
+// Every change made in the admin area is written to the audit log.
+app.use('/admin', auditAdminChanges);
+// What the signed-in person's role allows; screens use it to hide what they cannot do.
+app.use('/admin', (req, res, next) => {
+  res.locals.adminRole = (req.session && req.session.isAdmin && (req.session.role || 'owner')) || null;
+  res.locals.adminActor = (req.session && req.session.actor) || 'owner';
+  next();
+});
+app.use('/admin', enforceRole);
+app.use('/admin', accessRouter);
 app.use('/admin/subscriptions', subscriptionsRouter);
 app.use('/admin/clients', clientsRouter);
 app.use('/admin/transactions', transactionsRouter);
 app.use('/admin/proposals', proposalsRouter);
+app.use('/admin', reportsRouter);
 app.use('/admin', adminRouter);
 app.use('/pay', payRouter);
 app.use('/propose', proposeRouter);
@@ -112,6 +131,8 @@ app.use('/cron', cronRouter);
 app.use((req, res) => {
   res.status(404).send('Not found');
 });
+
+app.use(errorPage);
 
 // Only start a listening server when this file is run directly — `node
 // src/server.js` / `npm start` (local dev, Railway, Render). On Vercel,
