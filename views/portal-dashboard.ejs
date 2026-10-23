@@ -20,7 +20,7 @@
     <% if (subscriptions.length) { %>
       <div class="card">
         <h2>Your subscription</h2>
-        <% subscriptions.forEach(({ sub, view }) => { %>
+        <% subscriptions.forEach(({ sub, view, price }) => { %>
           <div class="project-row">
             <div class="project-row-head">
               <div class="project-row-title"><%= sub.plan_name %></div>
@@ -32,7 +32,7 @@
               <% if (view.exempt) { %>
                 Nothing to pay at the moment.
               <% } else if (view.stage === 'active') { %>
-                Paid through <%= sub.paid_through.slice(0, 10) %>. Renews at <%= money(sub.amount) %> <%= sub.currency %>.
+                Paid through <%= sub.paid_through.slice(0, 10) %>. Renews at <%= money(price) %> <%= sub.currency %><%= sub.next_amount && price !== Number(sub.next_amount) ? `, then ${money(sub.next_amount)} from ${sub.next_amount_from.slice(0, 10)}` : '' %>.
               <% } else { %>
                 Payment was due on <%= view.dueAt.slice(0, 10) %>. <%= view.label %>.
               <% } %>
@@ -66,8 +66,10 @@
 
     <div class="card">
       <h2>Your invoices</h2>
-      <% const owing = invoices.filter(i => i.status === 'pending'); const owed = owing.reduce((s, i) => s + i.amount - (Number(i.amount_paid) || 0), 0); %>
-      <% if (owing.length) { %><p><strong>You owe <%= money(owed) %> <%= currency %></strong> on <%= owing.length %> invoice<%= owing.length === 1 ? '' : 's' %>. Pay any of them below.</p><% } else { %><p class="muted">Nothing to pay right now.</p><% } %>
+      <% const owing = invoices.filter(i => i.status === 'pending');
+         const byCurrency = {}; owing.forEach(i => { byCurrency[i.currency] = (byCurrency[i.currency] || 0) + i.amount - (Number(i.amount_paid) || 0); }); %>
+      <% if (owing.length) { %><p><strong>You owe <%= Object.entries(byCurrency).map(([c, v]) => `${money(v)} ${c}`).join(' and ') %></strong> on <%= owing.length %> invoice<%= owing.length === 1 ? '' : 's' %>. Pay any of them below.</p><% } else { %><p class="muted">Nothing to pay right now.</p><% } %>
+      <% if (credit > 0) { %><p class="muted">You have <%= money(credit) %> <%= currency %> of account credit. It is used on your next invoices automatically.</p><% } %>
       <% if (invoices.length === 0) { %>
         <p class="empty-state">No invoices yet.</p>
       <% } else { %>
@@ -77,6 +79,7 @@
             <tr>
               <th>Reference</th>
               <th>Description</th>
+              <th>Due</th>
               <th>Amount</th>
               <th>Status</th>
               <th></th>
@@ -87,6 +90,7 @@
               <tr>
                 <td><%= inv.invoice_number %></td>
                 <td><%= inv.description || '—' %></td>
+                <td><%= inv.due_date ? String(inv.due_date).slice(0, 10) : '' %></td>
                 <td>
                   <%= money(inv.status === 'pending' ? inv.amount - (Number(inv.amount_paid) || 0) : inv.amount) %> <%= inv.currency %>
                   <% if (inv.status === 'pending' && Number(inv.amount_paid) > 0) { %><div class="muted" style="font-size:0.8rem">still owed, of <%= money(inv.amount) %>; <%= money(inv.amount_paid) %> paid</div><% } %>
@@ -97,6 +101,8 @@
                     <span class="badge badge-paid">Paid</span>
                   <% } else if (inv.status === 'canceled') { %>
                     <span class="badge badge-canceled">Canceled</span>
+                  <% } else if (inv.status === 'refunded') { %>
+                    <span class="badge badge-canceled">Refunded</span>
                   <% } else { %>
                     <span class="badge badge-pending">Pending</span>
                   <% } %>
@@ -104,9 +110,8 @@
                 <td>
                   <% if (inv.status === 'pending') { %>
                     <a href="/pay/<%= inv.id %>" class="btn btn-sm">Pay now</a>
-                  <% } else { %>
-                    <span class="muted">—</span>
                   <% } %>
+                  <a href="/pay/<%= inv.id %>/print" target="_blank" rel="noopener" class="btn-secondary btn btn-sm"><%= inv.status === 'paid' ? 'Receipt' : 'View' %></a>
                 </td>
               </tr>
             <% }) %>

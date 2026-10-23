@@ -12,6 +12,18 @@
     <main class="app-main">
       <div class="container">
         <h1>Reports</h1>
+        <% if (currencies.length > 1) { %>
+          <p class="top-nav" style="margin-bottom:12px"><% currencies.forEach(c => { %><a href="/admin/reports?currency=<%= c %>" class="<%= c === currency ? 'active' : '' %>"><%= c %></a><% }) %></p>
+        <% } %>
+        <% if (unsentEmails.length) { %>
+          <div class="card">
+            <h2>Emails that could not be sent (<%= unsentEmails.length %>)</h2>
+            <p class="muted">The daily job retries them. If they keep failing, check the email settings, or send these by hand.</p>
+            <div class="table-wrap"><table><thead><tr><th>First failed</th><th>To</th><th>Subject</th><th>Tries</th></tr></thead><tbody>
+              <% unsentEmails.forEach(e => { %><tr><td><%= String(e.first_failed_at).slice(0, 16).replace('T', ' ') %></td><td><%= e.to_address %></td><td><%= e.subject %></td><td><%= e.attempts %></td></tr><% }) %>
+            </tbody></table></div>
+          </div>
+        <% } %>
         <p class="<%= jobHealth.ok ? 'muted' : 'error' %>">Daily job: <%= jobHealth.message %></p>
 
         <div class="card">
@@ -104,7 +116,7 @@
           <h2>Collections by month</h2>
           <div class="table-wrap">
             <table>
-              <thead><tr><th>Month</th><th>Collected</th><th>Refunded</th><th>Paid to providers</th><th>Waived</th><th>Your earnings</th></tr></thead>
+              <thead><tr><th>Month</th><th>Collected</th><th>Refunded</th><th>Providers and fees</th><th>Waived</th><th>Your earnings</th></tr></thead>
               <tbody>
                 <% months.forEach(m => { %>
                   <tr>

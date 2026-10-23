@@ -37,4 +37,22 @@ function enforceRole(req, res, next) {
   res.status(403).send('Your role does not allow this. Ask the owner if you need it.');
 }
 
-module.exports = { requireAdmin, requireClient, enforceRole, roleAllows, roleOf };
+// Every admin request checks the session against the database: a person disabled, or
+// signed out everywhere by a password change, loses access at once, and a role change
+// takes effect on their next click rather than at their next sign-in.
+async function checkAdminSession(req, res, next) {
+  if (!req.session || !req.session.isAdmin) return next();
+  try {
+    const current = await require('../db').getSessionVersion(req.session.userId || null);
+    if (!current || Number(current.disabled) === 1 || Number(current.session_version) !== Number(req.session.sv || 1)) {
+      req.session = null;
+      return res.redirect('/admin/login');
+    }
+    req.session.role = current.role;
+    next();
+  } catch (err) {
+    next(err);
+  }
+}
+
+module.exports = { requireAdmin, requireClient, enforceRole, roleAllows, roleOf, checkAdminSession };

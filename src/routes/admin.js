@@ -12,6 +12,7 @@ const {
   waiveInvoice,
   refundInvoice,
   applyAccountCredit,
+  sendInvoiceEmail,
   describe: describeSubscription,
 } = require('../subscriptions');
 const { parseDateInput, addMonths } = require('../licensing/time');
@@ -59,11 +60,11 @@ router.post('/login', async (req, res) => {
   if (email) {
     const user = await db.getAdminUserByEmail(email);
     if (user && !user.disabled && password && verifyPassword(password, user.password_hash)) {
-      identity = { kind: 'user', id: user.id, role: user.role, actor: user.email };
+      identity = { kind: 'user', id: user.id, role: user.role, actor: user.email, sv: user.session_version };
       secret = user.totp_secret;
     }
   } else if (password && verifyPassword(password, await db.getAdminPasswordHash())) {
-    identity = { kind: 'owner', id: null, role: 'owner', actor: 'owner' };
+    identity = { kind: 'owner', id: null, role: 'owner', actor: 'owner', sv: (await db.getSessionVersion(null)).session_version };
     secret = (await db.getOwnerSecurity()).totp_secret;
   }
 
@@ -139,6 +140,7 @@ router.post('/reset-password', async (req, res) => {
   }
 
   await db.setAdminPasswordHash(hashPassword(password));
+  await db.bumpSessionVersion(null); // every session signed in with the old password ends
   await db.markResetRequestUsed(request.id);
   req.session = null;
 
@@ -243,8 +245,9 @@ router.post('/invoices', requireAdmin, async (req, res) => {
       graceDays: due ? grace : null,
       suspendAfterDays: due ? Math.max(grace, days(suspendAfterDays, projectRow?.default_suspend_after_days ?? 30)) : null,
     });
-    // Any account credit the client has pays this first.
-    await applyAccountCredit(invoice, { base: baseUrl(req) });
+    // Any account credit the client has pays this first; whatever is left is emailed.
+    const credited = await applyAccountCredit(invoice, { base: baseUrl(req) });
+    if (!credited.paid && req.body.emailNow === '1') await sendInvoiceEmail(await db.getInvoice(invoice.id), { base: baseUrl(req) });
   }
 
   res.redirect('/admin/invoices');
@@ -272,6 +275,7 @@ router.post('/invoices/:id/part-payment', requireAdmin, async (req, res) => {
     const result = await recordPartPayment(invoice, Math.round(amountNum * 100), {
       base: baseUrl(req),
       note: (req.body.note || '').trim(),
+      paidAt: receivedOn(req.body.receivedOn),
     });
     if (!result.ok) return res.redirect(`/admin/invoices?err=${encodeURIComponent(result.reason)}`);
   }
@@ -289,9 +293,19 @@ router.post('/invoices/:id/waive', requireAdmin, async (req, res) => {
 });
 
 router.post('/invoices/:id/cancel', requireAdmin, async (req, res) => {
-  await db.cancelInvoice(req.params.id);
+  const cancelled = await db.cancelInvoice(req.params.id);
+  if (!cancelled) {
+    return res.redirect(`/admin/invoices?err=${encodeURIComponent('Part of this invoice has been paid, so it cannot simply be cancelled. Waive the rest, or refund what was paid.')}`);
+  }
   res.redirect('/admin/invoices');
 });
+
+// The day money actually arrived (a bank transfer from last week), never in the future.
+function receivedOn(value) {
+  const day = parseDateInput(value || '');
+  if (!day) return new Date();
+  return day.getTime() > Date.now() ? new Date() : new Date(day.getTime() + 12 * 3600 * 1000);
+}
 
 router.post('/invoices/:id/edit', requireAdmin, async (req, res) => {
   const { description, amount } = req.body;
@@ -308,7 +322,7 @@ router.post('/invoices/:id/edit', requireAdmin, async (req, res) => {
 router.post('/invoices/:id/mark-paid', requireAdmin, async (req, res) => {
   const invoice = await db.getInvoice(req.params.id);
   if (invoice) {
-    await recordPayment(invoice, null, { base: baseUrl(req), via: 'manual', note: (req.body.note || '').trim() });
+    await recordPayment(invoice, null, { base: baseUrl(req), via: 'manual', note: (req.body.note || '').trim(), paidAt: receivedOn(req.body.receivedOn) });
   }
   res.redirect('/admin/invoices');
 });

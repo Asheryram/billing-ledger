@@ -34,6 +34,8 @@ const EDITABLE = new Set([
   'provider_cost',
   'provider_next_due',
   'client_pays_provider',
+  'next_amount',
+  'next_amount_from',
 ]);
 
 const LIST_SQL = `
@@ -303,13 +305,15 @@ async function applyPayment(invoiceId) {
         args: [newPaidThrough, invoice.id],
       },
       {
-        // Only if the line above is ours. paid_through never goes backwards.
+        // Only if the line above is ours. paid_through never goes backwards. Paid late, the
+        // renewal day moves to the day it was paid (the new period runs from then).
         sql: `UPDATE subscriptions
-              SET paid_through = MAX(paid_through, ?),
+              SET anchor_day = CASE WHEN ? < paid_through THEN anchor_day ELSE CAST(strftime('%d', ?) AS INTEGER) END,
+                  paid_through = MAX(paid_through, ?),
                   courtesy_until = CASE WHEN courtesy_until IS NOT NULL AND courtesy_until <= ? THEN NULL ELSE courtesy_until END
               WHERE id = ?
                 AND EXISTS (SELECT 1 FROM invoices WHERE id = ? AND applied_through = ?)`,
-        args: [newPaidThrough, newPaidThrough, sub.id, invoice.id, newPaidThrough],
+        args: [newPaidThrough, newPaidThrough, newPaidThrough, newPaidThrough, sub.id, invoice.id, newPaidThrough],
       },
     ],
     'write'

@@ -32,7 +32,9 @@ router.post('/paystack', express.raw({ type: '*/*' }), async (req, res) => {
   // browser. Paystack is happy to wait a few seconds; and if this fails, a 500
   // makes Paystack send the event again rather than lose it.
   try {
-    const { reference, amount, status, currency, paid_at: paidAt, metadata } = event.data;
+    const { reference, status, currency, paid_at: paidAt, metadata, fees } = event.data;
+    // What was asked for: if the customer chose to bear Paystack's fee, the charge is higher.
+    const amount = event.data.requested_amount ?? event.data.amount;
     if (status !== 'success') return res.sendStatus(200);
 
     // The reference changes every time a client opens the pay page, so a client
@@ -58,7 +60,7 @@ router.post('/paystack', express.raw({ type: '*/*' }), async (req, res) => {
       return res.sendStatus(200);
     }
 
-    await recordPayment(invoice, reference, { base: baseUrl(req), via: 'paystack', paidAt });
+    await recordPayment(invoice, reference, { base: baseUrl(req), via: 'paystack', paidAt, fees });
     return res.sendStatus(200);
   } catch (err) {
     console.error('Webhook processing failed:', err.message);

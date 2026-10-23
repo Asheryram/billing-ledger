@@ -50,7 +50,9 @@ async function refundTransaction(reference, amount) {
 function verifyWebhookSignature(rawBody, signature) {
   if (!signature) return false;
   const hash = crypto.createHmac('sha512', secretKey()).update(rawBody).digest('hex');
-  return hash === signature;
+  const a = Buffer.from(hash);
+  const b = Buffer.from(String(signature));
+  return a.length === b.length && crypto.timingSafeEqual(a, b);
 }
 
 module.exports = { initializeTransaction, verifyTransaction, refundTransaction, verifyWebhookSignature };

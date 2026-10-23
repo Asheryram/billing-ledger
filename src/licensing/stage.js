@@ -289,6 +289,8 @@ function buildProjectLicensePayload(project, aggregate, { clientName, now, ttlHo
       dueAt: subInfo.dueAt,
       mode: sub.mode,
       trialUntil: sub.trial_until || null,
+      nextAmount: sub.next_amount === null || sub.next_amount === undefined ? null : Number(sub.next_amount),
+      nextAmountFrom: sub.next_amount_from || null,
     })),
     invoices: openInvoices,
     // What the app shows the public while paused, in the client's own words (may be empty).

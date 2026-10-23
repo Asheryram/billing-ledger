@@ -17,7 +17,7 @@ function getTransport() {
 // Returns true only when the message was actually handed to the mail server,
 // so a caller that must not lose a message (the reminder job) can tell sent
 // from skipped. Callers that don't care can ignore the result.
-async function sendEmail({ to, subject, text }) {
+async function sendEmail({ to, subject, text }, { retrying = false } = {}) {
   if (!to) {
     console.log(`[email skipped: no recipient] ${subject}`);
     return false;
@@ -39,6 +39,14 @@ async function sendEmail({ to, subject, text }) {
     return true;
   } catch (err) {
     console.error('Failed to send email:', err.message);
+    // Kept so it is retried by the daily job and shows on Reports, instead of vanishing.
+    if (!retrying) {
+      try {
+        await require('./db').recordEmailFailure({ to, subject, text, error: err.message });
+      } catch (recordErr) {
+        console.error('Could not record the failed email:', recordErr.message);
+      }
+    }
     return false;
   }
 }

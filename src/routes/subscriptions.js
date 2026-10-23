@@ -346,6 +346,25 @@ router.post('/:id/reactivate', async (req, res) => {
 
 // What it costs you to keep this service running: who you pay, how much, and when they bill
 // you next. "Client pays the provider" means it never appears on your Running costs.
+router.post('/:id/price', async (req, res) => {
+  const sub = await store.getSubscription(req.params.id);
+  if (!sub) return res.status(404).send('Subscription not found');
+  const amount = Math.round(parseFloat(req.body.amount) * 100);
+  const from = req.body.when === 'date' ? parseDateInput(req.body.from) : null;
+  if (req.body.when === 'date' && !from) return back(res, sub.id, { err: 'Choose the date the new price starts.' });
+  const result = await service.schedulePriceChange(sub, { amount, from, reason: req.body.reason, base: baseUrl(req) });
+  if (!result.ok) return back(res, sub.id, { err: result.reason });
+  back(res, sub.id, { msg: `New price from ${isoDate(result.effective)}. The client has been told.${result.repriced ? ` Invoice ${result.repriced.invoice_number} was updated.` : ''}` });
+});
+
+router.post('/:id/price/cancel', async (req, res) => {
+  const sub = await store.getSubscription(req.params.id);
+  if (!sub) return res.status(404).send('Subscription not found');
+  const result = await service.cancelPriceChange(sub, { reason: req.body.reason });
+  if (!result.ok) return back(res, sub.id, { err: result.reason });
+  back(res, sub.id, { msg: 'The price change is off.' });
+});
+
 router.post('/:id/provider', async (req, res) => {
   const sub = await store.getSubscription(req.params.id);
   if (!sub) return res.status(404).send('Subscription not found');

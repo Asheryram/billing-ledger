@@ -21,7 +21,7 @@ const {
   oneTimeAsSubscription,
   effectiveDueAt,
 } = require('./licensing/stage');
-const { INTERVALS, addInterval, addDays, addMonths, isoDate, toDate } = require('./licensing/time');
+const { INTERVALS, INTERVAL_LABELS, addInterval, addIntervalOnDay, addDays, addMonths, isoDate, toDate } = require('./licensing/time');
 
 const money = (amount) => (amount / 100).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const businessName = () => process.env.BUSINESS_NAME || 'Your Business';
@@ -52,7 +52,11 @@ function link(base, path) {
 
 function noticeEmail(kind, { sub, info, invoice, base }) {
   const plan = sub.plan_name;
-  const amount = `${money(sub.amount)} ${sub.currency}`;
+  // What the client will actually be asked for: the invoice's balance once there is one,
+  // otherwise the price in force for the coming period, less any standing discount.
+  const discount = Math.min(100, Math.max(0, Number(sub.discount_percent) || 0));
+  const owed = invoice ? balanceOf(invoice) : Math.round(priceFor(sub, info.dueAt) * (1 - discount / 100));
+  const amount = `${money(owed)} ${invoice ? invoice.currency : sub.currency}`;
   const due = isoDate(info.dueAt);
   const graceEnd = isoDate(info.graceEndsAt);
   const payLink = invoice ? link(base, `/pay/${invoice.id}`) : link(base, '/portal');
@@ -170,6 +174,75 @@ function receiptEmail(invoice, { received, balance, base }) {
   };
 }
 
+// ---------------------------------------------------------------- prices
+
+// The plan price that applies to a billing period starting on this date.
+function priceFor(sub, periodStart) {
+  if (sub.next_amount !== null && sub.next_amount !== undefined && sub.next_amount_from && toDate(periodStart).getTime() >= toDate(sub.next_amount_from).getTime()) {
+    return Number(sub.next_amount);
+  }
+  return Number(sub.amount);
+}
+
+// Once a period at the new price has been billed, the new price simply is the price.
+async function promotePriceIfDue(sub, periodStart) {
+  if (sub.next_amount === null || sub.next_amount === undefined || !sub.next_amount_from) return sub;
+  if (toDate(periodStart).getTime() < toDate(sub.next_amount_from).getTime()) return sub;
+  await store.updateSubscription(sub.id, { amount: Number(sub.next_amount), next_amount: null, next_amount_from: null });
+  await store.addEvent(sub.id, 'price_changed', `now ${money(sub.next_amount)} ${sub.currency} (was ${money(sub.amount)})`);
+  return store.getSubscription(sub.id);
+}
+
+// A price change: the new price, from the next renewal or from a date, with a reason. The
+// client and the project's billing contacts are told in advance. A renewal invoice already
+// issued for a period at or after that date is repriced, if nothing has been paid on it yet.
+async function schedulePriceChange(sub, { amount, from = null, reason, base, deps, now = new Date() } = {}) {
+  const d = realDeps(deps);
+  const why = (reason || '').trim();
+  if (!(amount > 0)) return { ok: false, reason: 'Enter the new price, above zero.' };
+  if (why.length < 3) return { ok: false, reason: 'Write a short reason; it goes in the notice to the client.' };
+  if (Number(amount) === Number(sub.amount) && !sub.next_amount) return { ok: false, reason: 'That is already the price.' };
+
+  // Never inside a period already being billed: the earliest is the next renewal.
+  const nextRenewal = toDate(sub.paid_through);
+  const effective = from && toDate(from).getTime() > nextRenewal.getTime() ? toDate(from) : nextRenewal;
+
+  await store.updateSubscription(sub.id, { next_amount: amount, next_amount_from: effective.toISOString() });
+  await store.addEvent(sub.id, 'price_change_scheduled', `${money(sub.amount)} to ${money(amount)} ${sub.currency} from ${isoDate(effective)}. ${why}`);
+
+  // A renewal invoice already sent for a period at or after the change: reprice it if unpaid.
+  let repriced = null;
+  if (sub.open_invoice_id) {
+    const open = await db.getInvoice(sub.open_invoice_id);
+    if (open && open.period_start && toDate(open.period_start).getTime() >= effective.getTime() && !open.period_months) {
+      const discount = Math.min(100, Math.max(0, Number(sub.discount_percent) || 0));
+      const delta = Math.round(amount * (1 - discount / 100)) - Math.round(Number(sub.amount) * (1 - discount / 100));
+      if (await db.repriceUnpaidInvoice(open.id, delta)) {
+        repriced = await db.getInvoice(open.id);
+        await store.addEvent(sub.id, 'invoice_repriced', `${repriced.invoice_number} now ${money(repriced.amount)} ${repriced.currency}`);
+      }
+    }
+  }
+
+  const direction = amount > Number(sub.amount) ? 'goes up' : 'goes down';
+  await d.sendEmail({
+    to: subRecipients(sub),
+    subject: `${sub.plan_name}: new price from ${isoDate(effective)}`,
+    text:
+      `Hello ${sub.client_name},\n\nFrom ${isoDate(effective)}, your ${sub.plan_name} subscription ${direction} from ${money(sub.amount)} to ${money(amount)} ${sub.currency} ${INTERVAL_LABELS[sub.billing_interval] || sub.billing_interval}. ${why}` +
+      `${repriced ? `\n\nYour invoice ${repriced.invoice_number} has been updated to ${money(repriced.amount)} ${repriced.currency}.` : ''}` +
+      `\n\nNothing else changes.\n\n${businessName()}`,
+  });
+  return { ok: true, effective, repriced };
+}
+
+async function cancelPriceChange(sub, { reason } = {}) {
+  if (sub.next_amount === null || sub.next_amount === undefined) return { ok: false, reason: 'No price change is scheduled.' };
+  await store.updateSubscription(sub.id, { next_amount: null, next_amount_from: null });
+  await store.addEvent(sub.id, 'price_change_canceled', `the change to ${money(sub.next_amount)} is off. ${(reason || '').trim()}`);
+  return { ok: true };
+}
+
 // ---------------------------------------------------------------- invoices
 
 // Creates the next renewal invoice if one is due and none is open. Idempotent:
@@ -189,7 +262,7 @@ async function ensureRenewalInvoice(sub, { now = new Date(), base, deps, dryRun 
   }
 
   const periodStart = toDate(sub.paid_through);
-  const periodEnd = addInterval(periodStart, sub.billing_interval);
+  const periodEnd = addIntervalOnDay(periodStart, sub.billing_interval, sub.anchor_day);
   if (dryRun) return { dryRun: true, periodStart, periodEnd };
 
   // A standing discount comes off every renewal; the subscription's own price is unchanged.
@@ -197,7 +270,8 @@ async function ensureRenewalInvoice(sub, { now = new Date(), base, deps, dryRun 
   const discount = Math.min(100, Math.max(0, Number(sub.discount_percent) || 0));
   const charges = await db.listUnbilledCharges(sub.id);
   const extras = charges.reduce((sum, charge) => sum + Number(charge.amount), 0);
-  const amount = Math.round(sub.amount * (1 - discount / 100)) + extras;
+  const price = priceFor(sub, periodStart);
+  const amount = Math.round(price * (1 - discount / 100)) + extras;
   if (amount <= 0) return null; // a 100% discount and nothing extra: nothing to bill
 
   let invoice;
@@ -222,6 +296,8 @@ async function ensureRenewalInvoice(sub, { now = new Date(), base, deps, dryRun 
 
   await store.addEvent(sub.id, 'invoice_created', `${invoice.invoice_number}, ${money(invoice.amount)} ${invoice.currency}`);
   if (charges.length) await db.markChargesBilled(charges.map((c) => c.id), invoice.id);
+  // The first period at a new price makes it the price from now on.
+  sub = await promotePriceIfDue(sub, periodStart);
   // Any account credit the client has pays this first; if it covers it all, there is
   // nothing to email about but the receipt.
   const credited = await applyAccountCredit(invoice, { base, deps: d, now });
@@ -246,7 +322,10 @@ async function createMultiPeriodInvoice(sub, periods, { discountPercent = 0, bas
   const months = (INTERVALS[sub.billing_interval] || 1) * count;
   const periodStart = toDate(sub.paid_through);
   const periodEnd = addMonths(periodStart, months);
-  const amount = Math.round(sub.amount * count * (1 - discount / 100));
+  // Each period at the price in force for it: a scheduled change counts from its date.
+  let gross = 0;
+  for (let index = 0; index < count; index++) gross += priceFor(sub, addMonths(periodStart, (INTERVALS[sub.billing_interval] || 1) * index));
+  const amount = Math.round(gross * (1 - discount / 100));
   let invoice;
   try {
     invoice = await db.createInvoice({
@@ -274,6 +353,21 @@ async function createMultiPeriodInvoice(sub, periods, { discountPercent = 0, bas
     await d.sendEmail({ to: subRecipients(sub), ...noticeEmail('invoice', { sub, info, invoice: await db.getInvoice(invoice.id), base }) });
   }
   return { ok: true, invoice };
+}
+
+// Emails an invoice made by hand to the client (and the project's billing contacts).
+async function sendInvoiceEmail(invoice, { base, deps } = {}) {
+  const d = realDeps(deps);
+  const project = invoice.project_id ? await db.getProject(invoice.project_id) : null;
+  const what = invoice.description || invoice.invoice_number;
+  const due = invoice.due_date ? ` It is due on ${isoDate(invoice.due_date)}.` : '';
+  return d.sendEmail({
+    to: recipients(invoice.client_email, project && project.billing_emails),
+    subject: `Invoice ${invoice.invoice_number}: ${what}`,
+    text:
+      `Hello ${invoice.client_name},\n\nHere is invoice ${invoice.invoice_number} for ${what}: ${money(balanceOf(invoice))} ${invoice.currency}.${due}` +
+      `${base ? `\n\nPay or print it here: ${link(base, `/pay/${invoice.id}`)}` : ''}${project && project.notice_note ? `\n\n${project.notice_note}` : ''}\n\n${businessName()}`,
+  });
 }
 
 // ---------------------------------------------------------------- account credit
@@ -415,7 +509,7 @@ async function refundInvoice(invoice, amount, reason, { throughPaystack = false,
 // Every way an invoice can become paid (the browser coming back from Paystack,
 // the webhook, the job double-checking with Paystack, an admin marking it paid
 // by hand) goes through here, so they all behave the same.
-async function recordPayment(invoice, reference, { base, via = 'paystack', note, paidAt, deps } = {}) {
+async function recordPayment(invoice, reference, { base, via = 'paystack', note, paidAt, fees = 0, deps } = {}) {
   const d = realDeps(deps);
   const manual = via === 'manual';
   // The moment the money really arrived. A delayed webhook must not turn a
@@ -436,6 +530,7 @@ async function recordPayment(invoice, reference, { base, via = 'paystack', note,
   }
   if (!justPaid) return { justPaid: false, applied: null };
 
+  if (fees > 0) await db.logPaymentFee(invoice, fees, when);
   const how = manual
     ? `marked paid manually${note ? ` (${note})` : ''}`
     : via === 'credit'
@@ -539,7 +634,7 @@ async function finishSubscriptionPayment(invoiceId, { now = new Date(), base, de
 
 // `now` is a parameter so the whole job can be rehearsed for any date, and
 // `dryRun` reports what it would do without doing any of it.
-async function runDaily({ now = new Date(), base, dryRun = false, deps } = {}) {
+async function runDaily({ now = new Date(), base, dryRun = false, scheduled = false, deps } = {}) {
   const d = realDeps(deps);
   const summary = {
     at: toDate(now).toISOString(),
@@ -553,7 +648,9 @@ async function runDaily({ now = new Date(), base, dryRun = false, deps } = {}) {
     silentApps: [],
     errors: [],
   };
-  const quiet = !dryRun && inQuietHours(now);
+  // Quiet hours hold reminders from a run started at night by hand. The scheduled morning
+  // run is the one that sends them, so it is never held, whatever the window says.
+  const quiet = !dryRun && !scheduled && inQuietHours(now);
 
   if (!dryRun) {
     // 1. A client may have paid at Paystack while our webhook never arrived.
@@ -562,8 +659,9 @@ async function runDaily({ now = new Date(), base, dryRun = false, deps } = {}) {
     for (const invoice of await store.listPendingForReconcile({ sinceIso: since })) {
       try {
         const data = await d.verifyTransaction(invoice.last_reference);
-        if (data.status === 'success' && data.amount === balanceOf(invoice)) {
-          const result = await recordPayment(invoice, invoice.last_reference, { base, via: 'reconcile', paidAt: data.paid_at, deps: d });
+        const asked = data.requested_amount ?? data.amount;
+        if (data.status === 'success' && asked === balanceOf(invoice)) {
+          const result = await recordPayment(invoice, invoice.last_reference, { base, via: 'reconcile', paidAt: data.paid_at, fees: data.fees, deps: d });
           if (result.justPaid) summary.reconciled.push(invoice.invoice_number);
         }
       } catch (err) {
@@ -582,6 +680,31 @@ async function runDaily({ now = new Date(), base, dryRun = false, deps } = {}) {
         summary.errors.push(`apply ${invoice.invoice_number}: ${err.message}`);
       }
     }
+  }
+
+  // 2b. Paid invoices whose income was never booked (interrupted), and emails that failed.
+  if (!dryRun) {
+    summary.booked = [];
+    for (const row of await db.listPaidUnbooked()) {
+      try {
+        if (await db.bookPaidInvoice(row.id)) summary.booked.push(row.id);
+      } catch (err) {
+        summary.errors.push(`book ${row.id}: ${err.message}`);
+      }
+    }
+    summary.emailsRetried = 0;
+    summary.emailsStillFailing = 0;
+    for (const failed of await db.listUnsentEmails(50)) {
+      if (Number(failed.attempts) >= 6) {
+        summary.emailsStillFailing += 1;
+        continue;
+      }
+      const sent = await mailer.sendEmail({ to: failed.to_address, subject: failed.subject, text: failed.body }, { retrying: true });
+      await db.markEmailRetry(failed.id, { sent });
+      if (sent) summary.emailsRetried += 1;
+      else summary.emailsStillFailing += 1;
+    }
+    if (summary.emailsStillFailing) summary.errors.push(`${summary.emailsStillFailing} email(s) still cannot be sent: see Reports`);
   }
 
   // 3. Pauses whose end date has come: back on the schedule, paid time intact.
@@ -919,6 +1042,10 @@ module.exports = {
   dailyJobHealth,
   cancelSubscription,
   reactivateSubscription,
+  schedulePriceChange,
+  cancelPriceChange,
+  sendInvoiceEmail,
+  priceFor,
   pauseSubscription,
   resumeSubscription,
   recipients,
