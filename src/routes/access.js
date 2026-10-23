@@ -15,7 +15,7 @@ const CODE_ATTEMPT_LIMIT = 10;
 
 // Signing in, once every step is done. A fresh session object, never merged with the old one.
 function signIn(req, identity) {
-  req.session = { isAdmin: true, role: identity.role, actor: identity.actor, userId: identity.id || null };
+  req.session = { isAdmin: true, role: identity.role, actor: identity.actor, userId: identity.id || null, sv: identity.sv || 1 };
 }
 
 // Who is signed in, with their two-factor settings.
@@ -60,7 +60,7 @@ router.post('/login/2fa', async (req, res) => {
   if (counter === null) return res.render('login-2fa', viewVars({ error: 'That code is not right, or was already used. Try the next one.' }));
   await saveCounter({ kind: pending.kind, id: pending.id }, counter);
 
-  signIn(req, pending);
+  signIn(req, { ...pending, sv: (await db.getSessionVersion(pending.kind === 'user' ? pending.id : null)).session_version });
   sendAdminEmail({ subject: 'New admin login', text: `${pending.actor} signed in to the admin panel from IP ${req.ip}, with a two-factor code.` });
   res.redirect('/admin');
 });
@@ -117,6 +117,9 @@ router.post('/account/password', requireAdmin, async (req, res) => {
   if (!verifyPassword(current || '', stored)) return back(res, { err: 'Your current password is not right.' });
   if (account.kind === 'user') await db.setAdminUserPassword(account.id, hashPassword(password));
   else await db.setAdminPasswordHash(hashPassword(password));
+  // Signed out everywhere else; this session carries on.
+  await db.bumpSessionVersion(account.kind === 'user' ? account.id : null);
+  req.session.sv = (await db.getSessionVersion(account.kind === 'user' ? account.id : null)).session_version;
   sendAdminEmail({ subject: 'Admin password changed', text: `The password for ${account.email} was changed from IP ${req.ip}.` });
   back(res, { msg: 'Password changed.' });
 });
@@ -146,12 +149,16 @@ router.post('/users/:id', requireAdmin, async (req, res) => {
   if (!user) return usersBack(res, { err: 'Not found.' });
   try {
     if (req.body.action === 'role') await db.updateAdminUser(user.id, { role: req.body.role });
-    if (req.body.action === 'disable') await db.updateAdminUser(user.id, { disabled: true });
+    if (req.body.action === 'disable') {
+      await db.updateAdminUser(user.id, { disabled: true });
+      await db.bumpSessionVersion(user.id);
+    }
     if (req.body.action === 'enable') await db.updateAdminUser(user.id, { disabled: false });
     if (req.body.action === 'reset-2fa') await db.setAdminUserTotp(user.id, null);
     if (req.body.action === 'password') {
       if (!req.body.password || req.body.password.length < 10) return usersBack(res, { err: 'At least 10 characters.' });
       await db.setAdminUserPassword(user.id, hashPassword(req.body.password));
+      await db.bumpSessionVersion(user.id);
     }
   } catch (err) {
     return usersBack(res, { err: err.message });

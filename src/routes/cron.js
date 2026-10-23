@@ -36,7 +36,7 @@ router.get('/daily', async (req, res) => {
   }
 
   try {
-    res.json(await service.runDailyRecorded({ now, base: baseUrl(req), dryRun }));
+    res.json(await service.runDailyRecorded({ now, base: baseUrl(req), dryRun, scheduled: true }));
   } catch (err) {
     console.error('Daily subscription job failed:', err);
     res.status(500).json({ error: 'job_failed', message: err.message });

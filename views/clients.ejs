@@ -32,6 +32,7 @@
 
         <div class="card">
           <h2>All clients</h2>
+          <p style="margin:0 0 10px;font-size:0.85rem"><% if (typeof showArchived !== 'undefined' && showArchived) { %><a href="/admin/clients">Back to current clients</a><% } else if (typeof archivedCount !== 'undefined' && archivedCount) { %><a href="/admin/clients?archived=1">Archived clients (<%= archivedCount %>)</a><% } %></p>
           <% if (clients.length === 0) { %>
             <p class="empty-state">No clients yet. Add one above.</p>
           <% } else { %>

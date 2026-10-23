@@ -48,7 +48,10 @@ async function overdueRows(now) {
 
 router.get('/reports', requireAdmin, async (req, res) => {
   const now = new Date();
-  const overdue = await overdueRows(now);
+  // Money in different currencies is never added together: the page shows one at a time.
+  const currencies = db.supportedCurrencies();
+  const currency = currencies.includes(req.query.currency) ? req.query.currency : currencies[0];
+  const overdue = (await overdueRows(now)).filter((row) => row.invoice.currency === currency);
   const buckets = { current: 0, d1_30: 0, d31_60: 0, d61_90: 0, d90: 0 };
   for (const row of overdue) {
     const key = row.daysLate <= 0 ? 'current' : row.daysLate <= 30 ? 'd1_30' : row.daysLate <= 60 ? 'd31_60' : row.daysLate <= 90 ? 'd61_90' : 'd90';
@@ -71,10 +74,16 @@ router.get('/reports', requireAdmin, async (req, res) => {
 
   // Collections, month by month: money in (never counting credit used), refunds, waived.
   const since = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - 5, 1)).toISOString();
-  const payments = await sql("SELECT amount, via, paid_at FROM invoice_payments WHERE paid_at >= ? AND via != 'credit'", [since]);
-  const refunds = await sql("SELECT amount, occurred_at FROM transactions WHERE category = 'Refunds' AND type = 'expense' AND occurred_at >= ?", [since.slice(0, 10)]);
-  const waived = await sql('SELECT amount, amount_paid, paid_at FROM invoices WHERE waived_reason IS NOT NULL AND paid_at >= ?', [since]);
-  const providerPaid = await sql("SELECT amount, occurred_at FROM transactions WHERE category = 'Running costs' AND type = 'expense' AND occurred_at >= ?", [since.slice(0, 10)]);
+  const payments = await sql(
+    "SELECT ip.amount, ip.via, ip.paid_at FROM invoice_payments ip JOIN invoices i ON i.id = ip.invoice_id WHERE ip.paid_at >= ? AND ip.via != 'credit' AND i.currency = ?",
+    [since, currency]
+  );
+  const refunds = await sql("SELECT amount, occurred_at FROM transactions WHERE category = 'Refunds' AND type = 'expense' AND occurred_at >= ? AND currency = ?", [since.slice(0, 10), currency]);
+  const waived = await sql('SELECT amount, amount_paid, paid_at FROM invoices WHERE waived_reason IS NOT NULL AND paid_at >= ? AND currency = ?', [since, currency]);
+  const providerPaid = await sql(
+    "SELECT amount, occurred_at FROM transactions WHERE category IN ('Running costs', 'Payment fees') AND type = 'expense' AND occurred_at >= ? AND currency = ?",
+    [since.slice(0, 10), currency]
+  );
   const months = [];
   for (let i = 5; i >= 0; i--) {
     const d = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - i, 1));
@@ -86,7 +95,8 @@ router.get('/reports', requireAdmin, async (req, res) => {
   for (const w of waived) byKey.get(monthKey(w.paid_at)) && (byKey.get(monthKey(w.paid_at)).waived += Number(w.amount) - Number(w.amount_paid));
   for (const p of providerPaid) byKey.get(String(p.occurred_at).slice(0, 7)) && (byKey.get(String(p.occurred_at).slice(0, 7)).providers += Number(p.amount));
 
-  const [credit] = await sql('SELECT COALESCE(SUM(amount), 0) AS total FROM credit_entries');
+  const [credit] = await sql('SELECT COALESCE(SUM(amount), 0) AS total FROM credit_entries WHERE currency = ?', [currency]);
+  const unsentEmails = await db.listUnsentEmails(20);
   res.render(
     'reports',
     viewVars({
@@ -99,6 +109,9 @@ router.get('/reports', requireAdmin, async (req, res) => {
       creditHeld: Number(credit.total),
       jobHealth: await service.dailyJobHealth(now),
       jobRuns: await db.lastJobRuns('daily', 7),
+      currency,
+      currencies,
+      unsentEmails,
     })
   );
 });

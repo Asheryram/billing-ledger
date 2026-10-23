@@ -84,6 +84,10 @@
                   </label>
                 </div>
               </details>
+              <label style="display:flex;gap:8px;align-items:center">
+                <input type="checkbox" name="emailNow" value="1" checked style="width:auto">
+                Email it to the client now (with the pay link)
+              </label>
               <button type="submit">Create invoice &amp; get link</button>
             </form>
           <% } %>
@@ -175,6 +179,7 @@
                       <% } %>
                     </td>
                     <td style="min-width:220px">
+                      <a href="/pay/<%= inv.id %>/print" target="_blank" rel="noopener" class="muted" style="font-size:0.8rem;display:inline-block;margin-bottom:4px"><%= inv.status === 'paid' ? 'Receipt' : 'Printable invoice' %> &#8599;</a>
                       <% if (inv.status === 'pending') { %>
                         <div class="link-row">
                           <input type="text" readonly value="<%= baseUrl %>/pay/<%= inv.id %>" onclick="this.select()">
@@ -194,6 +199,9 @@
                               <label>How did they pay? (optional)
                                 <input type="text" name="note" placeholder="e.g. Cash, Bank transfer, Momo direct">
                               </label>
+                              <label>Received on
+                                <input type="date" name="receivedOn" value="<%= new Date().toISOString().slice(0, 10) %>" max="<%= new Date().toISOString().slice(0, 10) %>">
+                              </label>
                               <button type="submit" class="btn-success btn-sm">Confirm paid</button>
                             </form>
                           </div>
@@ -208,6 +216,9 @@
                               </label>
                               <label>How did they pay? (optional)
                                 <input type="text" name="note" placeholder="e.g. Cash, Bank transfer, Momo direct">
+                              </label>
+                              <label>Received on
+                                <input type="date" name="receivedOn" value="<%= new Date().toISOString().slice(0, 10) %>" max="<%= new Date().toISOString().slice(0, 10) %>">
                               </label>
                               <button type="submit" class="btn-success btn-sm">Record part payment</button>
                             </form>
@@ -225,9 +236,11 @@
                             </form>
                           </div>
                         </details>
-                        <form method="POST" action="/admin/invoices/<%= inv.id %>/cancel" onsubmit="return confirm('Cancel this invoice? The link will stop working.')" style="display:inline-block;margin-right:6px">
-                          <button type="submit" class="btn-danger btn-sm">Cancel</button>
-                        </form>
+                        <% if (!(Number(inv.amount_paid) > 0)) { %>
+                          <form method="POST" action="/admin/invoices/<%= inv.id %>/cancel" onsubmit="return confirm('Cancel this invoice? The link will stop working.')" style="display:inline-block;margin-right:6px">
+                            <button type="submit" class="btn-danger btn-sm">Cancel</button>
+                          </form>
+                        <% } %>
                         <details class="edit-project" style="display:inline-block">
                           <summary>Edit</summary>
                           <div class="edit-form">

@@ -1,0 +1,345 @@
+// The gaps found in the audit, each pinned down: reminders, money, sessions, sign-in links,
+// email failures, Paystack fees, dates, records and reports.
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const crypto = require('crypto');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const { generateKeypair } = require('../src/licensing/token');
+
+const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'robust-test-'));
+Object.assign(process.env, {
+  DB_FILE: path.join(dir, 'test.db'),
+  TURSO_DATABASE_URL: '',
+  TURSO_AUTH_TOKEN: '',
+  SMTP_HOST: '',
+  SMTP_USER: '',
+  SMTP_PASS: '',
+  ADMIN_EMAIL: '',
+  SESSION_SECRET: 'test-session-secret',
+  PAYSTACK_SECRET_KEY: 'sk_test_unit',
+  ADMIN_PASSWORD: 'correct horse battery',
+  LICENSE_PRIVATE_KEY: generateKeypair().privateKeyBase64,
+  DEFAULT_CURRENCY: 'GHS',
+  SUPPORTED_CURRENCIES: 'USD, ABC',
+  BUSINESS_NAME: 'Test Business',
+  BUSINESS_ADDRESS: '12 Ring Road, Accra',
+  BUSINESS_TAX_ID: 'C0012345678',
+  QUIET_HOURS: '',
+  PUBLIC_URL: '',
+  TAX_PERCENT: '',
+});
+
+const app = require('../src/server');
+const db = require('../src/db');
+const store = require('../src/subscriptionStore');
+const service = require('../src/subscriptions');
+const { baseUrl } = require('../src/baseUrl');
+const { addIntervalOnDay } = require('../src/licensing/time');
+const paystack = require('../src/paystack');
+
+const BASE = 'https://billing.test';
+const at = (text) => new Date(`${text}T00:00:00.000Z`);
+let counter = 0;
+
+function mailbox() {
+  const sent = [];
+  return {
+    sent,
+    deps: {
+      sendEmail: async (m) => (sent.push(m), true),
+      sendAdminEmail: async (m) => (sent.push({ ...m, to: 'admin' }), true),
+      verifyTransaction: async () => {
+        throw new Error('not found');
+      },
+    },
+  };
+}
+
+async function setup(amount = 10000, paidThrough = '2026-11-20T00:00:00.000Z') {
+  counter += 1;
+  const clientRecord = await db.createClientRecord({ name: `Adwoa ${counter}`, email: `adwoa${counter}@example.com` });
+  const project = await db.createProject({ clientId: clientRecord.id, name: 'App' });
+  const sub = await store.createSubscription({
+    clientId: clientRecord.id, projectId: project.id, planName: 'Hosting', amount, currency: 'GHS', interval: 'monthly',
+    paidThrough, graceDays: 7, suspendAfterDays: 30, invoiceLeadDays: 14, autoInvoice: true,
+  });
+  return { clientRecord, project, sub };
+}
+
+const invoiceFor = (clientRecord, project, amount = 10000, extra = {}) =>
+  db.createInvoice({ clientId: clientRecord.id, projectId: project.id, clientName: clientRecord.name, clientEmail: clientRecord.email, description: 'Work', amount, currency: 'GHS', ...extra });
+
+let server;
+let origin;
+function agent() {
+  let cookie = '';
+  return async (method, url, body) => {
+    const response = await fetch(origin + url, {
+      method,
+      redirect: 'manual',
+      headers: { ...(cookie ? { cookie } : {}), ...(body ? { 'content-type': 'application/x-www-form-urlencoded' } : {}) },
+      body: body ? new URLSearchParams(body).toString() : undefined,
+    });
+    const set = response.headers.getSetCookie();
+    if (set.length) cookie = set.map((h) => h.split(';')[0]).join('; ');
+    return response;
+  };
+}
+let owner;
+
+test.before(async () => {
+  server = await new Promise((resolve) => {
+    const instance = app.listen(0, () => resolve(instance));
+  });
+  origin = `http://127.0.0.1:${server.address().port}`;
+  await fetch(`${origin}/`);
+  owner = agent();
+  await owner('POST', '/admin/login', { password: 'correct horse battery' });
+});
+test.after(() => server.close());
+
+// ---------------------------------------------------------------- reminders
+
+test('quiet hours never hold the scheduled morning run, only a run started by hand at night', async () => {
+  const { sub } = await setup(10000, '2026-11-01T00:00:00.000Z');
+  process.env.QUIET_HOURS = '0-23';
+  try {
+    const mail = mailbox();
+    const byHand = await service.runDaily({ now: at('2026-11-03'), base: BASE, deps: mail.deps });
+    assert.ok(byHand.notices.some((n) => /held for quiet hours/.test(n)));
+    const scheduled = await service.runDaily({ now: at('2026-11-03'), base: BASE, scheduled: true, deps: mail.deps });
+    assert.ok(scheduled.notices.some((n) => n.endsWith(': overdue')), JSON.stringify(scheduled.notices));
+    assert.ok(sub.id);
+  } finally {
+    process.env.QUIET_HOURS = '';
+  }
+});
+
+test('reminders quote what the invoice actually asks for, not the plan price', async () => {
+  const { clientRecord, sub } = await setup(10000, '2026-11-20T00:00:00.000Z');
+  await store.updateSubscription(sub.id, { discount_percent: 20 });
+  await db.addSubscriptionCharge(sub.id, 'Extra SMS', 2500);
+  const mail = mailbox();
+  await service.runDaily({ now: at('2026-11-13'), base: BASE, deps: mail.deps });
+  const emails = mail.sent.filter((m) => m.to === clientRecord.email);
+  assert.ok(emails.length >= 1);
+  for (const e of emails) assert.doesNotMatch(e.text, /100\.00 GHS/, 'never the bare plan price');
+  assert.ok(emails.some((e) => /105\.00 GHS/.test(e.text)), '80.00 after the discount plus 25.00 of extras');
+});
+
+// ---------------------------------------------------------------- money
+
+test('an invoice with money already paid on it cannot simply be cancelled', async () => {
+  const { clientRecord, project } = await setup();
+  const invoice = await invoiceFor(clientRecord, project, 10000);
+  await service.recordPartPayment(invoice, 3000, { deps: mailbox().deps });
+  const r = await owner('POST', `/admin/invoices/${invoice.id}/cancel`, {});
+  assert.match(decodeURIComponent(r.headers.get('location')), /cannot simply be cancelled/);
+  assert.equal((await db.getInvoice(invoice.id)).status, 'pending');
+  const clean = await invoiceFor(clientRecord, project, 5000);
+  await owner('POST', `/admin/invoices/${clean.id}/cancel`, {});
+  assert.equal((await db.getInvoice(clean.id)).status, 'canceled');
+});
+
+test('a payment recorded by hand can be dated the day it arrived, inside grace, never in the future', async () => {
+  const day = (o) => new Date(Date.now() + o * 86400000).toISOString().slice(0, 10);
+  const dueOn = `${day(-20)}T00:00:00.000Z`;
+  const { project, sub } = await setup(10000, dueOn);
+  await service.runDaily({ now: new Date(), base: BASE, deps: mailbox().deps });
+  const [invoice] = await store.listOpenInvoicesForProject(project.id);
+  // Due 20 days ago; the money arrived 15 days ago, 5 days after the due date, inside the
+  // 7 days of grace: the period simply continues from the old due date.
+  await owner('POST', `/admin/invoices/${invoice.id}/mark-paid`, { note: 'bank', receivedOn: day(-15) });
+  const paid = await db.getInvoice(invoice.id);
+  assert.equal(paid.paid_at.slice(0, 10), day(-15));
+  const expected = new Date(dueOn);
+  expected.setUTCMonth(expected.getUTCMonth() + 1);
+  assert.equal((await store.getSubscription(sub.id)).paid_through.slice(0, 10), expected.toISOString().slice(0, 10));
+
+  const other = await setup(10000, dueOn);
+  await service.runDaily({ now: new Date(), base: BASE, deps: mailbox().deps });
+  const [later] = await store.listOpenInvoicesForProject(other.project.id);
+  await owner('POST', `/admin/invoices/${later.id}/mark-paid`, { note: 'bank', receivedOn: day(30) });
+  assert.equal((await db.getInvoice(later.id)).paid_at.slice(0, 10), day(0), 'a future date is taken as today');
+});
+
+test('editing a taxed invoice works the tax out again from the new total', async () => {
+  process.env.TAX_NAME = 'VAT';
+  process.env.TAX_PERCENT = '15';
+  try {
+    const { clientRecord, project } = await setup();
+    const invoice = await invoiceFor(clientRecord, project, 10000);
+    assert.equal(invoice.amount, 11500);
+    await db.updateInvoice(invoice.id, { description: 'Work', amount: 23000 });
+    const edited = await db.getInvoice(invoice.id);
+    assert.equal(edited.amount, 23000);
+    assert.equal(edited.tax_amount, 3000);
+  } finally {
+    process.env.TAX_NAME = '';
+    process.env.TAX_PERCENT = '';
+  }
+});
+
+test('a new invoice can be emailed to the client and the project contacts as it is created', async () => {
+  const { clientRecord, project } = await setup();
+  await db.updateProjectBilling(project.id, { billingEmails: 'accounts@example.com' });
+  const invoice = await invoiceFor(clientRecord, project, 7000, { dueDate: '2026-12-01T00:00:00.000Z' });
+  const mail = mailbox();
+  await service.sendInvoiceEmail(invoice, { base: BASE, deps: mail.deps });
+  assert.equal(mail.sent[0].to, `${clientRecord.email}, accounts@example.com`);
+  assert.match(mail.sent[0].text, /70\.00 GHS\. It is due on 2026-12-01/);
+  assert.match(mail.sent[0].text, new RegExp(`${BASE}/pay/${invoice.id}`));
+});
+
+test('Paystack: its fee is booked as an expense, and a fee the customer bears still counts as paid in full', async () => {
+  const { clientRecord, project } = await setup();
+  const invoice = await invoiceFor(clientRecord, project, 10000);
+  await service.recordPayment(invoice, 'ref-fee', { fees: 195, deps: mailbox().deps });
+  const [fee] = (await db.raw.execute({ sql: "SELECT * FROM transactions WHERE category = 'Payment fees' AND invoice_id = ?", args: [invoice.id] })).rows;
+  assert.equal(fee.amount, 195);
+  assert.equal(fee.type, 'expense');
+
+  // The webhook compares what was asked for, not the higher amount charged with the fee on top.
+  const other = await invoiceFor(clientRecord, project, 10000);
+  const event = { event: 'charge.success', data: { reference: 'ref-bears', status: 'success', amount: 10200, requested_amount: 10000, currency: 'GHS', fees: 200, metadata: { invoice_id: other.id } } };
+  const raw = JSON.stringify(event);
+  const sig = crypto.createHmac('sha512', process.env.PAYSTACK_SECRET_KEY).update(raw).digest('hex');
+  const res = await fetch(`${origin}/webhook/paystack`, { method: 'POST', headers: { 'x-paystack-signature': sig, 'content-type': 'application/json' }, body: raw });
+  assert.equal(res.status, 200);
+  assert.equal((await db.getInvoice(other.id)).status, 'paid');
+  assert.equal(paystack.verifyWebhookSignature(Buffer.from(raw), 'short'), false, 'a wrong-length signature is simply false');
+});
+
+test('extra money that arrived counts as collected, and an interrupted payment is booked by the next run', async () => {
+  const { clientRecord, project } = await setup();
+  const invoice = await invoiceFor(clientRecord, project, 10000);
+  await service.recordPartPayment(invoice, 15000, { deps: mailbox().deps });
+  const rows = (await db.raw.execute({ sql: 'SELECT SUM(amount) AS s FROM invoice_payments WHERE invoice_id = ?', args: [invoice.id] })).rows;
+  assert.equal(Number(rows[0].s), 15000);
+
+  const broken = await invoiceFor(clientRecord, project, 4000);
+  await db.raw.execute({ sql: "UPDATE invoices SET status = 'paid', paid_at = ?, paystack_reference = 'ref-x' WHERE id = ?", args: [new Date().toISOString(), broken.id] });
+  const summary = await service.runDaily({ now: new Date(), base: BASE, deps: mailbox().deps });
+  assert.ok(summary.booked.includes(broken.id));
+  const income = (await db.raw.execute({ sql: "SELECT SUM(amount) AS s FROM transactions WHERE invoice_id = ? AND type = 'income'", args: [broken.id] })).rows;
+  assert.equal(Number(income[0].s), 4000);
+});
+
+// ---------------------------------------------------------------- records and dates
+
+test('renaming a client never rewrites invoices already paid', async () => {
+  const { clientRecord, project } = await setup();
+  const paid = await invoiceFor(clientRecord, project, 1000);
+  await service.recordPayment(paid, 'ref-r', { deps: mailbox().deps });
+  const open = await invoiceFor(clientRecord, project, 1000);
+  await db.updateClient(clientRecord.id, { name: 'New Name Ltd', email: `new${counter}@example.com`, note: '' });
+  assert.equal((await db.getInvoice(paid.id)).client_name, clientRecord.name);
+  assert.equal((await db.getInvoice(open.id)).client_name, 'New Name Ltd');
+});
+
+test('a plan that renews on the 31st keeps renewing at month end, not on the 28th for ever', () => {
+  const feb = addIntervalOnDay(at('2027-01-31'), 'monthly', 31);
+  assert.equal(feb.toISOString().slice(0, 10), '2027-02-28');
+  const mar = addIntervalOnDay(feb, 'monthly', 31);
+  assert.equal(mar.toISOString().slice(0, 10), '2027-03-31');
+  const apr = addIntervalOnDay(mar, 'monthly', 31);
+  assert.equal(apr.toISOString().slice(0, 10), '2027-04-30');
+  assert.equal(addIntervalOnDay(at('2027-03-15'), 'monthly', 31).toISOString().slice(0, 10), '2027-04-15', 'a date set by hand starts a new rhythm');
+});
+
+test('only currencies Paystack can take are offered', () => {
+  assert.deepEqual(db.supportedCurrencies(), ['GHS', 'USD']);
+});
+
+test('links in emails use PUBLIC_URL, never the Host header someone sent', () => {
+  const req = { protocol: 'https', get: () => 'evil.example.com' };
+  assert.equal(baseUrl(req), 'https://evil.example.com', 'without PUBLIC_URL, the request is all there is');
+  process.env.PUBLIC_URL = 'https://billing.example.com/';
+  try {
+    assert.equal(baseUrl(req), 'https://billing.example.com');
+  } finally {
+    process.env.PUBLIC_URL = '';
+  }
+});
+
+// ---------------------------------------------------------------- sessions and sign-in
+
+test('disabling someone, or changing their password, ends their sessions at once', async () => {
+  await owner('POST', '/admin/users', { email: 'staff@example.com', name: 'Staff', role: 'finance', password: 'staff-password-1' });
+  const staff = agent();
+  await staff('POST', '/admin/login', { email: 'staff@example.com', password: 'staff-password-1' });
+  assert.equal((await staff('GET', '/admin/reports')).status, 200);
+  const user = await db.getAdminUserByEmail('staff@example.com');
+  await owner('POST', `/admin/users/${user.id}`, { action: 'role', role: 'viewer' });
+  assert.equal((await staff('POST', '/admin/clients', { name: 'X', email: 'x@example.com' })).status, 403, 'the new role holds on the next click');
+  await owner('POST', `/admin/users/${user.id}`, { action: 'disable' });
+  assert.equal((await staff('GET', '/admin/reports')).status, 302, 'disabled: signed out');
+});
+
+test('a sign-in link survives an email scanner opening it, and works when the client presses the button', async () => {
+  const { clientRecord } = await setup();
+  const raw = crypto.randomBytes(32).toString('hex');
+  await db.createClientLoginToken(clientRecord.id, raw);
+  const scanner = await fetch(`${origin}/portal/verify?token=${raw}`);
+  assert.equal(scanner.status, 200);
+  assert.match(await scanner.text(), /Continue to your account/);
+  assert.ok(await db.getValidClientLoginToken(raw), 'opening the link did not use it up');
+  const press = await fetch(`${origin}/portal/verify`, { method: 'POST', redirect: 'manual', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: `token=${raw}` });
+  assert.equal(press.headers.get('location'), '/portal');
+  assert.equal(await db.getValidClientLoginToken(raw), undefined, 'now it is used');
+});
+
+test('a client is found whatever the case of their email, and project billing contacts can sign in too', async () => {
+  const { clientRecord, project } = await setup();
+  assert.equal((await db.getClientByEmail(clientRecord.email.toUpperCase())).id, clientRecord.id);
+  await db.updateProjectBilling(project.id, { billingEmails: 'Finance@Client.com' });
+  assert.equal((await db.getClientByEmail('finance@client.com')).id, clientRecord.id);
+  assert.equal(await db.getClientByEmail('nobody@client.com'), undefined);
+});
+
+// ---------------------------------------------------------------- email failures, printing, archive, reports
+
+test('an email that fails is kept, shown on Reports, and retried by the daily job', async () => {
+  await db.recordEmailFailure({ to: 'x@example.com', subject: 'Invoice T-1', text: 'body', error: 'SMTP down' });
+  const page = await (await owner('GET', '/admin/reports')).text();
+  assert.match(page, /Emails that could not be sent/);
+  assert.match(page, /Invoice T-1/);
+  const summary = await service.runDaily({ now: new Date(), base: BASE, deps: mailbox().deps });
+  assert.ok(summary.emailsStillFailing >= 1, 'no SMTP here, so it is still failing and counted');
+  const [row] = await db.listUnsentEmails(10);
+  assert.ok(Number(row.attempts) >= 2);
+});
+
+test('every invoice has a printable version with the business details, and a paid one is a receipt', async () => {
+  const { clientRecord, project } = await setup();
+  const invoice = await invoiceFor(clientRecord, project, 4200, { dueDate: '2026-12-01T00:00:00.000Z' });
+  let page = await (await fetch(`${origin}/pay/${invoice.id}/print`)).text();
+  assert.match(page, /<h1>Invoice<\/h1>/);
+  assert.match(page, /12 Ring Road, Accra/);
+  assert.match(page, /Tax ID: C0012345678/);
+  assert.match(page, /Balance due/);
+  await service.recordPayment(invoice, 'ref-p', { deps: mailbox().deps });
+  page = await (await fetch(`${origin}/pay/${invoice.id}/print`)).text();
+  assert.match(page, /<h1>Receipt<\/h1>/);
+  assert.match(page, /Payment received/);
+});
+
+test('a client can be archived out of the list and restored, with nothing deleted', async () => {
+  const { clientRecord } = await setup();
+  await owner('POST', `/admin/clients/${clientRecord.id}/archive`, { archived: '1' });
+  let list = await (await owner('GET', '/admin/clients')).text();
+  assert.doesNotMatch(list, new RegExp(clientRecord.email));
+  list = await (await owner('GET', '/admin/clients?archived=1')).text();
+  assert.match(list, new RegExp(clientRecord.email));
+  await owner('POST', `/admin/clients/${clientRecord.id}/archive`, { archived: '0' });
+  list = await (await owner('GET', '/admin/clients')).text();
+  assert.match(list, new RegExp(clientRecord.email));
+});
+
+test('Reports never add currencies together: one currency at a time', async () => {
+  const page = await (await owner('GET', '/admin/reports?currency=USD')).text();
+  assert.match(page, /href="\/admin\/reports\?currency=GHS"/);
+  assert.match(page, /class="active">USD</);
+});

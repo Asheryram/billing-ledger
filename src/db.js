@@ -32,7 +32,7 @@ const INVOICE_PREFIX = process.env.INVOICE_PREFIX || 'SAGEINV';
 // A database already at this version skips migrate() entirely, which matters on a
 // serverless host: each cold start used to run every statement below, one network round
 // trip each, and took long enough that client apps gave up waiting for their licence.
-const SCHEMA_VERSION = '2026-10-23.3';
+const SCHEMA_VERSION = '2026-10-23.4';
 
 async function init() {
   // A local file is shared with scripts and the daily job: wait a moment for a lock
@@ -357,6 +357,14 @@ async function migrate() {
     // A price change waiting to take effect: the new price, and the first period it applies to.
     'ALTER TABLE subscriptions ADD COLUMN next_amount INTEGER',
     'ALTER TABLE subscriptions ADD COLUMN next_amount_from TEXT',
+    // The day of the month a subscription renews on, so a plan that started on the 31st
+    // renews on the last day of each month instead of drifting to the 28th for ever.
+    'ALTER TABLE subscriptions ADD COLUMN anchor_day INTEGER',
+    // Signing out everywhere: bumped when the owner's password changes.
+    'ALTER TABLE admin_credentials ADD COLUMN session_version INTEGER NOT NULL DEFAULT 1',
+    'ALTER TABLE admin_users ADD COLUMN session_version INTEGER NOT NULL DEFAULT 1',
+    // A client can be archived: kept for the records, out of the everyday lists.
+    'ALTER TABLE clients ADD COLUMN archived INTEGER NOT NULL DEFAULT 0',
   ]) {
     try {
       await client.execute(stmt);
@@ -415,6 +423,7 @@ async function migrate() {
       totp_secret TEXT,
       totp_last_counter INTEGER,
       disabled INTEGER NOT NULL DEFAULT 0,
+      session_version INTEGER NOT NULL DEFAULT 1,
       created_at TEXT NOT NULL
     )
   `);
@@ -455,6 +464,21 @@ async function migrate() {
       amount INTEGER NOT NULL,
       created_at TEXT NOT NULL,
       invoice_id TEXT
+    )
+  `);
+
+  // Emails that could not be sent, kept so they are retried and so a failure is seen.
+  await client.execute(`
+    CREATE TABLE IF NOT EXISTS email_failures (
+      id TEXT PRIMARY KEY,
+      to_address TEXT NOT NULL,
+      subject TEXT NOT NULL,
+      body TEXT NOT NULL,
+      error TEXT,
+      attempts INTEGER NOT NULL DEFAULT 1,
+      first_failed_at TEXT NOT NULL,
+      last_tried_at TEXT NOT NULL,
+      sent_at TEXT
     )
   `);
 
@@ -513,6 +537,10 @@ async function migrate() {
   for (const row of unkeyed.rows) {
     await client.execute({ sql: 'UPDATE projects SET app_key = ? WHERE id = ?', args: [newAppKey(), row.id] });
   }
+
+  await client.execute(
+    "UPDATE subscriptions SET anchor_day = CAST(strftime('%d', paid_through) AS INTEGER) WHERE anchor_day IS NULL"
+  );
 
   await seedDefaultCategories();
   await seedAdminCredentials();
@@ -665,10 +693,12 @@ function taxFor(net) {
 // The currencies invoices and subscriptions can be in: the default first.
 function supportedCurrencies() {
   const fallback = process.env.DEFAULT_CURRENCY || 'GHS';
+  // Only currencies Paystack can charge in; anything else could never be paid online.
+  const PAYSTACK = ['GHS', 'NGN', 'USD', 'ZAR', 'KES', 'XOF', 'EGP'];
   const listed = String(process.env.SUPPORTED_CURRENCIES || '')
     .split(/[\s,]+/)
     .map((code) => code.trim().toUpperCase())
-    .filter((code) => /^[A-Z]{3}$/.test(code));
+    .filter((code) => PAYSTACK.includes(code));
   return [...new Set([fallback, ...listed])];
 }
 
@@ -917,22 +947,27 @@ async function listCreditEntries(clientId) {
 async function drawCreditOntoInvoice(invoice, amount, at = new Date()) {
   if (!(amount > 0) || !invoice.client_id) return 0;
   const when = new Date(at).toISOString();
-  const taken = await client.execute({
-    sql: `INSERT INTO credit_entries (id, client_id, amount, currency, kind, note, invoice_id, created_at)
-          SELECT ?, ?, ?, ?, 'applied', ?, ?, ?
-          WHERE (SELECT COALESCE(SUM(amount), 0) FROM credit_entries WHERE client_id = ? AND currency = ?) >= ?`,
-    args: [generateId(), invoice.client_id, -amount, invoice.currency, `used on ${invoice.invoice_number}`, invoice.id, when, invoice.client_id, invoice.currency, amount],
-  });
-  if (taken.rowsAffected === 0) return 0;
-  const moved = await client.execute({
-    sql: `UPDATE invoices SET amount_paid = amount_paid + ? WHERE id = ? AND status = 'pending' AND amount_paid + ? <= amount`,
-    args: [amount, invoice.id, amount],
-  });
-  if (moved.rowsAffected === 0) {
-    // The invoice changed under us: give the credit back rather than lose it.
-    await addCredit({ clientId: invoice.client_id, amount, currency: invoice.currency, kind: 'returned', note: `not used on ${invoice.invoice_number}`, invoiceId: invoice.id, at });
-    return 0;
-  }
+  const entryId = generateId();
+  // One transaction: the credit is taken and the invoice moved together, or neither. If the
+  // invoice did not move (it changed meanwhile), the third statement removes the draw again.
+  const [taken, moved] = await client.batch(
+    [
+      {
+        sql: `INSERT INTO credit_entries (id, client_id, amount, currency, kind, note, invoice_id, created_at)
+              SELECT ?, ?, ?, ?, 'applied', ?, ?, ?
+              WHERE (SELECT COALESCE(SUM(amount), 0) FROM credit_entries WHERE client_id = ? AND currency = ?) >= ?`,
+        args: [entryId, invoice.client_id, -amount, invoice.currency, `used on ${invoice.invoice_number}`, invoice.id, when, invoice.client_id, invoice.currency, amount],
+      },
+      {
+        sql: `UPDATE invoices SET amount_paid = amount_paid + ? WHERE id = ? AND status = 'pending' AND amount_paid + ? <= amount
+              AND EXISTS (SELECT 1 FROM credit_entries WHERE id = ?)`,
+        args: [amount, invoice.id, amount, entryId],
+      },
+      { sql: 'DELETE FROM credit_entries WHERE id = ? AND changes() = 0', args: [entryId] },
+    ],
+    'write'
+  );
+  if (taken.rowsAffected === 0 || moved.rowsAffected === 0) return 0;
   await recordInvoicePaymentRow(invoice.id, amount, `CREDIT-${Date.now()}`, 'from account credit', when);
   return amount;
 }
@@ -975,6 +1010,83 @@ async function logOverpayment(invoice, extra, at = new Date()) {
     invoiceId: invoice.id,
   });
   await addCredit({ clientId: invoice.client_id, amount: extra, currency: invoice.currency, kind: 'overpayment', note: `extra paid on ${invoice.invoice_number}`, invoiceId: invoice.id, at });
+  // It really arrived: it counts as money collected in the reports.
+  await client.execute({
+    sql: 'INSERT INTO invoice_payments (id, invoice_id, amount, via, reference, note, paid_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+    args: [generateId(), invoice.id, extra, 'overpayment', null, 'kept as account credit', new Date(at).toISOString()],
+  });
+}
+
+// The payment processor's fee on a payment: an expense, so earnings are net of it.
+async function logPaymentFee(invoice, fee, at = new Date()) {
+  if (!(fee > 0)) return;
+  const category = await createCategory({ name: 'Payment fees', type: 'expense' });
+  await createTransaction({
+    categoryId: category.id,
+    amount: fee,
+    currency: invoice.currency,
+    description: `Paystack fee on ${invoice.invoice_number}`,
+    occurredAt: new Date(at).toISOString().slice(0, 10),
+    invoiceId: invoice.id,
+  });
+}
+
+// A paid invoice whose bookkeeping was interrupted (the status flipped, then the process
+// stopped before the income was logged): amount_paid is only set to the full amount last.
+async function listPaidUnbooked() {
+  const result = await client.execute(
+    "SELECT id FROM invoices WHERE status = 'paid' AND waived_reason IS NULL AND amount_paid < amount"
+  );
+  return result.rows;
+}
+
+async function bookPaidInvoice(id) {
+  const invoice = await getInvoice(id);
+  if (!invoice || invoice.status !== 'paid' || invoice.waived_reason || Number(invoice.amount_paid) >= Number(invoice.amount)) return false;
+  await logInvoiceIncome(id, 'recorded late');
+  return true;
+}
+
+// ---------------------------------------------------------------- email failures
+
+async function recordEmailFailure({ to, subject, text, error }) {
+  const now = new Date().toISOString();
+  await client.execute({
+    sql: 'INSERT INTO email_failures (id, to_address, subject, body, error, attempts, first_failed_at, last_tried_at) VALUES (?, ?, ?, ?, ?, 1, ?, ?)',
+    args: [generateId(), to, subject, text, error || null, now, now],
+  });
+}
+
+async function listUnsentEmails(limit = 50) {
+  const result = await client.execute({ sql: 'SELECT * FROM email_failures WHERE sent_at IS NULL ORDER BY first_failed_at LIMIT ?', args: [limit] });
+  return result.rows;
+}
+
+async function markEmailRetry(id, { sent, error }) {
+  await client.execute({
+    sql: 'UPDATE email_failures SET attempts = attempts + 1, last_tried_at = ?, sent_at = ?, error = COALESCE(?, error) WHERE id = ?',
+    args: [new Date().toISOString(), sent ? new Date().toISOString() : null, error || null, id],
+  });
+}
+
+// ---------------------------------------------------------------- sessions and clients
+
+async function getSessionVersion(userId) {
+  if (userId) {
+    const r = await client.execute({ sql: 'SELECT session_version, disabled, role FROM admin_users WHERE id = ?', args: [userId] });
+    return r.rows[0] || null;
+  }
+  const r = await client.execute('SELECT session_version FROM admin_credentials WHERE id = 1');
+  return r.rows[0] ? { session_version: r.rows[0].session_version, disabled: 0, role: 'owner' } : null;
+}
+
+async function bumpSessionVersion(userId) {
+  if (userId) await client.execute({ sql: 'UPDATE admin_users SET session_version = session_version + 1 WHERE id = ?', args: [userId] });
+  else await client.execute('UPDATE admin_credentials SET session_version = session_version + 1 WHERE id = 1');
+}
+
+async function setClientArchived(id, archived) {
+  await client.execute({ sql: 'UPDATE clients SET archived = ? WHERE id = ?', args: [archived ? 1 : 0, id] });
 }
 
 // Let an invoice go without payment, with a reason. It closes like a paid one (so a
@@ -1050,16 +1162,31 @@ async function markPaidManually(id, note, paidAt = new Date()) {
   return justPaid;
 }
 
+// Only an invoice with nothing paid on it: money already received must be waived, refunded
+// or kept as credit on purpose, never silently dropped.
 async function cancelInvoice(id) {
-  await client.execute({
-    sql: `UPDATE invoices SET status = 'canceled' WHERE id = ? AND status = 'pending'`,
+  const result = await client.execute({
+    sql: `UPDATE invoices SET status = 'canceled' WHERE id = ? AND status = 'pending' AND amount_paid = 0`,
     args: [id],
   });
+  return result.rowsAffected > 0;
 }
 
 // Only while pending — once paid or canceled, the invoice is a record of
 // what actually happened (or was sent to the client), not a draft.
 async function updateInvoice(id, { description, amount }) {
+  // The amount entered is what the client pays; on a taxed invoice the tax part is
+  // worked out again from it, so the record and the pay page stay right.
+  const current = await getInvoice(id);
+  const percent = current ? Number(current.tax_percent) || 0 : 0;
+  if (percent > 0) {
+    const tax = Math.round((amount * percent) / (100 + percent));
+    await client.execute({
+      sql: `UPDATE invoices SET description = ?, amount = ?, tax_amount = ? WHERE id = ? AND status = 'pending' AND ? > amount_paid`,
+      args: [(description || '').trim(), amount, tax, id, amount],
+    });
+    return;
+  }
   await client.execute({
     // Never below what has already been paid against it.
     sql: `UPDATE invoices SET description = ?, amount = ? WHERE id = ? AND status = 'pending' AND ? > amount_paid`,
@@ -1090,8 +1217,16 @@ async function createClientRecord({ name, email, note }) {
 // proposal is accepted — email is the unique identifier for a client, not
 // their name.
 async function getClientByEmail(email) {
-  const result = await client.execute({ sql: 'SELECT * FROM clients WHERE email = ?', args: [email] });
-  return result.rows[0];
+  const clean = String(email || '').trim().toLowerCase();
+  const result = await client.execute({ sql: 'SELECT * FROM clients WHERE LOWER(email) = ?', args: [clean] });
+  if (result.rows[0]) return result.rows[0];
+  // One of a project's extra billing contacts: they sign in to the client they work for.
+  if (!clean) return undefined;
+  const contacts = await client.execute({
+    sql: "SELECT c.* FROM projects p JOIN clients c ON c.id = p.client_id WHERE (', ' || LOWER(p.billing_emails) || ',') LIKE ?",
+    args: [`%, ${clean},%`],
+  });
+  return contacts.rows[0];
 }
 
 async function getClient(id) {
@@ -1116,8 +1251,9 @@ async function updateClient(id, { name, email, note }) {
     if (/UNIQUE/i.test(err.message)) throw new Error('A client with that email already exists');
     throw err;
   }
+  // Only what is still open: a paid invoice is a record of who it was issued to.
   await client.execute({
-    sql: 'UPDATE invoices SET client_name = ?, client_email = ? WHERE client_id = ?',
+    sql: "UPDATE invoices SET client_name = ?, client_email = ? WHERE client_id = ? AND status = 'pending'",
     args: [trimmedName, trimmedEmail, id],
   });
 }
@@ -1128,8 +1264,11 @@ async function listClients() {
   const result = await client.execute(`
     SELECT c.*,
       (SELECT COUNT(*) FROM projects p WHERE p.client_id = c.id) AS project_count,
-      (SELECT COALESCE(SUM(amount), 0) FROM invoices i WHERE i.client_id = c.id AND i.status = 'paid') AS total_paid,
-      (SELECT COALESCE(SUM(amount), 0) FROM invoices i WHERE i.client_id = c.id AND i.status = 'pending') AS total_outstanding
+      (SELECT COALESCE(SUM(CASE WHEN i.status IN ('paid', 'refunded') AND i.waived_reason IS NULL THEN i.amount - i.refunded_amount
+                                WHEN i.status = 'pending' THEN i.amount_paid ELSE 0 END), 0)
+         FROM invoices i WHERE i.client_id = c.id AND i.currency = '${process.env.DEFAULT_CURRENCY || 'GHS'}') AS total_paid,
+      (SELECT COALESCE(SUM(i.amount - i.amount_paid), 0) FROM invoices i
+         WHERE i.client_id = c.id AND i.status = 'pending' AND i.currency = '${process.env.DEFAULT_CURRENCY || 'GHS'}') AS total_outstanding
     FROM clients c
     ORDER BY c.created_at DESC
   `);
@@ -1884,6 +2023,15 @@ module.exports = {
   markPaid,
   markPaidManually,
   updateProjectBilling,
+  logPaymentFee,
+  listPaidUnbooked,
+  bookPaidInvoice,
+  recordEmailFailure,
+  listUnsentEmails,
+  markEmailRetry,
+  getSessionVersion,
+  bumpSessionVersion,
+  setClientArchived,
   repriceUnpaidInvoice,
   setProviderCost,
   recordProviderPayment,

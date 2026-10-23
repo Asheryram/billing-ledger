@@ -21,7 +21,7 @@ const cronRouter = require('./routes/cron');
 const reportsRouter = require('./routes/reports');
 const { auditAdminChanges } = require('./audit');
 const accessRouter = require('./routes/access');
-const { enforceRole } = require('./middleware/auth');
+const { enforceRole, checkAdminSession } = require('./middleware/auth');
 
 const REQUIRED_ENV = ['PAYSTACK_SECRET_KEY', 'SESSION_SECRET'];
 const missing = REQUIRED_ENV.filter((key) => !process.env[key]);
@@ -114,6 +114,7 @@ app.use('/admin', (req, res, next) => {
   res.locals.adminActor = (req.session && req.session.actor) || 'owner';
   next();
 });
+app.use('/admin', checkAdminSession);
 app.use('/admin', enforceRole);
 app.use('/admin', accessRouter);
 app.use('/admin/subscriptions', subscriptionsRouter);

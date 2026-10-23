@@ -28,7 +28,7 @@ if (asOfArg) {
 
 (async () => {
   await db.init();
-  const summary = await runDaily({ now, base: process.env.PUBLIC_URL, dryRun });
+  const summary = await runDaily({ now, base: process.env.PUBLIC_URL, dryRun, scheduled: true });
   console.log(JSON.stringify(summary, null, 2));
   process.exit(summary.errors.length ? 2 : 0);
 })().catch((err) => {

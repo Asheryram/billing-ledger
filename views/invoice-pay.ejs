@@ -19,6 +19,7 @@
         <p class="muted">This invoice has been canceled and is no longer payable.</p>
       <% } else if (invoice.status === 'paid') { %>
         <p class="muted">This invoice has already been paid. Thank you!</p>
+        <p><a href="/pay/<%= invoice.id %>/print" target="_blank" rel="noopener">View or print your receipt</a></p>
       <% } else { %>
         <hr class="divider">
         <div style="text-align:left">
@@ -32,6 +33,7 @@
         <% if (invoice.status === 'pending' && Number(invoice.amount_paid) > 0) { %><p class="muted">Still owed on an invoice of <%= (invoice.amount / 100).toFixed(2) %> <%= invoice.currency %>. <%= (invoice.amount_paid / 100).toFixed(2) %> has already been paid.</p><% } %>
         <a class="btn" href="/pay/<%= invoice.id %>/start" style="width:100%">Pay now</a>
         <p class="trust-note">🔒 Secured by Paystack</p>
+        <p style="margin-top:8px"><a href="/pay/<%= invoice.id %>/print" target="_blank" rel="noopener" class="muted" style="font-size:0.85rem">View, print or save this invoice</a></p>
       <% } %>
     </div>
   </div>

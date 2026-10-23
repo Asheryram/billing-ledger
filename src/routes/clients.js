@@ -18,8 +18,16 @@ function viewVars(extra = {}) {
 }
 
 router.get('/', async (req, res) => {
-  const clients = await db.listClients();
-  res.render('clients', viewVars({ clients, error: null }));
+  const showArchived = req.query.archived === '1';
+  const all = await db.listClients();
+  const clients = all.filter((c) => (showArchived ? Number(c.archived) === 1 : Number(c.archived) !== 1));
+  res.render('clients', viewVars({ clients, error: null, showArchived, archivedCount: all.filter((c) => Number(c.archived) === 1).length }));
+});
+
+// Archived: kept with all its history, out of the everyday list. Nothing is deleted.
+router.post('/:id/archive', async (req, res) => {
+  await db.setClientArchived(req.params.id, req.body.archived === '1');
+  res.redirect(`/admin/clients/${req.params.id}`);
 });
 
 router.post('/', async (req, res) => {

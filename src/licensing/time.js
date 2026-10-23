@@ -67,4 +67,24 @@ function isoDate(value) {
   return toDate(value).toISOString().slice(0, 10);
 }
 
-module.exports = { MS_DAY, INTERVALS, INTERVAL_LABELS, toDate, addDays, addMonths, addInterval, daysBetween, parseDateInput, isoDate };
+function lastDayOfMonth(date) {
+  return new Date(Date.UTC(date.getUTCFullYear(), date.getUTCMonth() + 1, 0)).getUTCDate();
+}
+
+// The end of a billing period, keeping the subscription's own day of the month: a plan that
+// renews on the 31st renews on the 28th in February and on the 31st again in March, instead
+// of drifting to the 28th for ever. The anchor only counts while the start date is the
+// anchor itself or a month end it was squeezed onto; a date set by hand starts a new rhythm.
+function addIntervalOnDay(value, interval, anchorDay) {
+  const start = toDate(value);
+  const end = addInterval(start, interval);
+  const anchor = Number(anchorDay) || 0;
+  const startDay = start.getUTCDate();
+  const squeezed = startDay === lastDayOfMonth(start) && anchor > startDay;
+  if (!anchor || (startDay !== anchor && !squeezed)) return end;
+  const day = Math.min(anchor, lastDayOfMonth(end));
+  end.setUTCDate(day);
+  return end;
+}
+
+module.exports = { MS_DAY, INTERVALS, INTERVAL_LABELS, addIntervalOnDay, toDate, addDays, addMonths, addInterval, daysBetween, parseDateInput, isoDate };

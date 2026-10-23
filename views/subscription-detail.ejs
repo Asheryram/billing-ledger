@@ -197,7 +197,7 @@ LICENSE_PUBLIC_KEY=<%= publicKey %></pre>
                 <label>Provider
                   <input type="text" name="providerName" value="<%= sub.provider_name || '' %>" placeholder="e.g. Render, Vercel, Neon, Namecheap">
                 </label>
-                <label>You pay them each period (<%= sub.currency %>)
+                <label>You pay them each period, in <%= sub.currency %> (if they bill in dollars, enter roughly what it costs you in <%= sub.currency %>; record the exact amount when you mark it paid)
                   <input type="number" name="providerCost" min="0" step="0.01" value="<%= Number(sub.provider_cost) ? (sub.provider_cost / 100).toFixed(2) : '' %>">
                 </label>
                 <label>Their next bill to you

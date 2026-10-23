@@ -21,7 +21,7 @@ const {
   oneTimeAsSubscription,
   effectiveDueAt,
 } = require('./licensing/stage');
-const { INTERVALS, INTERVAL_LABELS, addInterval, addDays, addMonths, isoDate, toDate } = require('./licensing/time');
+const { INTERVALS, INTERVAL_LABELS, addInterval, addIntervalOnDay, addDays, addMonths, isoDate, toDate } = require('./licensing/time');
 
 const money = (amount) => (amount / 100).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const businessName = () => process.env.BUSINESS_NAME || 'Your Business';
@@ -52,7 +52,11 @@ function link(base, path) {
 
 function noticeEmail(kind, { sub, info, invoice, base }) {
   const plan = sub.plan_name;
-  const amount = `${money(sub.amount)} ${sub.currency}`;
+  // What the client will actually be asked for: the invoice's balance once there is one,
+  // otherwise the price in force for the coming period, less any standing discount.
+  const discount = Math.min(100, Math.max(0, Number(sub.discount_percent) || 0));
+  const owed = invoice ? balanceOf(invoice) : Math.round(priceFor(sub, info.dueAt) * (1 - discount / 100));
+  const amount = `${money(owed)} ${invoice ? invoice.currency : sub.currency}`;
   const due = isoDate(info.dueAt);
   const graceEnd = isoDate(info.graceEndsAt);
   const payLink = invoice ? link(base, `/pay/${invoice.id}`) : link(base, '/portal');
@@ -258,7 +262,7 @@ async function ensureRenewalInvoice(sub, { now = new Date(), base, deps, dryRun 
   }
 
   const periodStart = toDate(sub.paid_through);
-  const periodEnd = addInterval(periodStart, sub.billing_interval);
+  const periodEnd = addIntervalOnDay(periodStart, sub.billing_interval, sub.anchor_day);
   if (dryRun) return { dryRun: true, periodStart, periodEnd };
 
   // A standing discount comes off every renewal; the subscription's own price is unchanged.
@@ -349,6 +353,21 @@ async function createMultiPeriodInvoice(sub, periods, { discountPercent = 0, bas
     await d.sendEmail({ to: subRecipients(sub), ...noticeEmail('invoice', { sub, info, invoice: await db.getInvoice(invoice.id), base }) });
   }
   return { ok: true, invoice };
+}
+
+// Emails an invoice made by hand to the client (and the project's billing contacts).
+async function sendInvoiceEmail(invoice, { base, deps } = {}) {
+  const d = realDeps(deps);
+  const project = invoice.project_id ? await db.getProject(invoice.project_id) : null;
+  const what = invoice.description || invoice.invoice_number;
+  const due = invoice.due_date ? ` It is due on ${isoDate(invoice.due_date)}.` : '';
+  return d.sendEmail({
+    to: recipients(invoice.client_email, project && project.billing_emails),
+    subject: `Invoice ${invoice.invoice_number}: ${what}`,
+    text:
+      `Hello ${invoice.client_name},\n\nHere is invoice ${invoice.invoice_number} for ${what}: ${money(balanceOf(invoice))} ${invoice.currency}.${due}` +
+      `${base ? `\n\nPay or print it here: ${link(base, `/pay/${invoice.id}`)}` : ''}${project && project.notice_note ? `\n\n${project.notice_note}` : ''}\n\n${businessName()}`,
+  });
 }
 
 // ---------------------------------------------------------------- account credit
@@ -490,7 +509,7 @@ async function refundInvoice(invoice, amount, reason, { throughPaystack = false,
 // Every way an invoice can become paid (the browser coming back from Paystack,
 // the webhook, the job double-checking with Paystack, an admin marking it paid
 // by hand) goes through here, so they all behave the same.
-async function recordPayment(invoice, reference, { base, via = 'paystack', note, paidAt, deps } = {}) {
+async function recordPayment(invoice, reference, { base, via = 'paystack', note, paidAt, fees = 0, deps } = {}) {
   const d = realDeps(deps);
   const manual = via === 'manual';
   // The moment the money really arrived. A delayed webhook must not turn a
@@ -511,6 +530,7 @@ async function recordPayment(invoice, reference, { base, via = 'paystack', note,
   }
   if (!justPaid) return { justPaid: false, applied: null };
 
+  if (fees > 0) await db.logPaymentFee(invoice, fees, when);
   const how = manual
     ? `marked paid manually${note ? ` (${note})` : ''}`
     : via === 'credit'
@@ -614,7 +634,7 @@ async function finishSubscriptionPayment(invoiceId, { now = new Date(), base, de
 
 // `now` is a parameter so the whole job can be rehearsed for any date, and
 // `dryRun` reports what it would do without doing any of it.
-async function runDaily({ now = new Date(), base, dryRun = false, deps } = {}) {
+async function runDaily({ now = new Date(), base, dryRun = false, scheduled = false, deps } = {}) {
   const d = realDeps(deps);
   const summary = {
     at: toDate(now).toISOString(),
@@ -628,7 +648,9 @@ async function runDaily({ now = new Date(), base, dryRun = false, deps } = {}) {
     silentApps: [],
     errors: [],
   };
-  const quiet = !dryRun && inQuietHours(now);
+  // Quiet hours hold reminders from a run started at night by hand. The scheduled morning
+  // run is the one that sends them, so it is never held, whatever the window says.
+  const quiet = !dryRun && !scheduled && inQuietHours(now);
 
   if (!dryRun) {
     // 1. A client may have paid at Paystack while our webhook never arrived.
@@ -637,8 +659,9 @@ async function runDaily({ now = new Date(), base, dryRun = false, deps } = {}) {
     for (const invoice of await store.listPendingForReconcile({ sinceIso: since })) {
       try {
         const data = await d.verifyTransaction(invoice.last_reference);
-        if (data.status === 'success' && data.amount === balanceOf(invoice)) {
-          const result = await recordPayment(invoice, invoice.last_reference, { base, via: 'reconcile', paidAt: data.paid_at, deps: d });
+        const asked = data.requested_amount ?? data.amount;
+        if (data.status === 'success' && asked === balanceOf(invoice)) {
+          const result = await recordPayment(invoice, invoice.last_reference, { base, via: 'reconcile', paidAt: data.paid_at, fees: data.fees, deps: d });
           if (result.justPaid) summary.reconciled.push(invoice.invoice_number);
         }
       } catch (err) {
@@ -657,6 +680,31 @@ async function runDaily({ now = new Date(), base, dryRun = false, deps } = {}) {
         summary.errors.push(`apply ${invoice.invoice_number}: ${err.message}`);
       }
     }
+  }
+
+  // 2b. Paid invoices whose income was never booked (interrupted), and emails that failed.
+  if (!dryRun) {
+    summary.booked = [];
+    for (const row of await db.listPaidUnbooked()) {
+      try {
+        if (await db.bookPaidInvoice(row.id)) summary.booked.push(row.id);
+      } catch (err) {
+        summary.errors.push(`book ${row.id}: ${err.message}`);
+      }
+    }
+    summary.emailsRetried = 0;
+    summary.emailsStillFailing = 0;
+    for (const failed of await db.listUnsentEmails(50)) {
+      if (Number(failed.attempts) >= 6) {
+        summary.emailsStillFailing += 1;
+        continue;
+      }
+      const sent = await mailer.sendEmail({ to: failed.to_address, subject: failed.subject, text: failed.body }, { retrying: true });
+      await db.markEmailRetry(failed.id, { sent });
+      if (sent) summary.emailsRetried += 1;
+      else summary.emailsStillFailing += 1;
+    }
+    if (summary.emailsStillFailing) summary.errors.push(`${summary.emailsStillFailing} email(s) still cannot be sent: see Reports`);
   }
 
   // 3. Pauses whose end date has come: back on the schedule, paid time intact.
@@ -996,6 +1044,7 @@ module.exports = {
   reactivateSubscription,
   schedulePriceChange,
   cancelPriceChange,
+  sendInvoiceEmail,
   priceFor,
   pauseSubscription,
   resumeSubscription,

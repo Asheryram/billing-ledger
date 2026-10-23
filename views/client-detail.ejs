@@ -59,6 +59,11 @@
           </div>
         </div>
 
+        <form method="POST" action="/admin/clients/<%= clientRecord.id %>/archive" style="margin:0 0 12px">
+          <input type="hidden" name="archived" value="<%= Number(clientRecord.archived) === 1 ? '0' : '1' %>">
+          <button type="submit" class="btn-secondary btn-sm"><%= Number(clientRecord.archived) === 1 ? 'Restore this client' : 'Archive this client (keeps all history)' %></button>
+        </form>
+
         <div class="card">
           <h2>Account credit</h2>
           <% if (error) { %><p class="badge badge-canceled" style="display:block;padding:10px 12px;margin-bottom:12px"><%= error %></p><% } %>

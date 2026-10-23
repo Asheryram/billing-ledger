@@ -1,0 +1,109 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title><%= invoice.status === 'paid' ? 'Receipt' : 'Invoice' %> <%= invoice.invoice_number %> | <%= businessName %></title>
+  <style>
+    :root { --ink: #111827; --muted: #6b7280; --line: #e5e7eb; --accent: #4f46e5; }
+    * { box-sizing: border-box; }
+    body { margin: 0; background: #f3f4f6; color: var(--ink); font: 15px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+    .sheet { max-width: 800px; margin: 24px auto; background: #fff; padding: 48px; border-radius: 12px; box-shadow: 0 1px 3px rgba(0,0,0,.08); }
+    .top { display: flex; justify-content: space-between; gap: 24px; flex-wrap: wrap; }
+    h1 { margin: 0 0 4px; font-size: 28px; letter-spacing: .02em; }
+    .muted { color: var(--muted); }
+    .from, .to { white-space: pre-line; }
+    .meta { text-align: right; }
+    .status { display: inline-block; padding: 2px 10px; border-radius: 999px; font-size: 13px; font-weight: 600; background: #eef2ff; color: var(--accent); }
+    .status.paid { background: #dcfce7; color: #166534; }
+    .status.canceled, .status.refunded { background: #fee2e2; color: #991b1b; }
+    table { width: 100%; border-collapse: collapse; margin-top: 28px; }
+    th, td { text-align: left; padding: 10px 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
+    th { font-size: 12px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); }
+    td.num, th.num { text-align: right; }
+    .totals { margin-left: auto; width: 320px; max-width: 100%; margin-top: 12px; }
+    .totals div { display: flex; justify-content: space-between; padding: 6px 8px; }
+    .totals .grand { font-weight: 700; font-size: 18px; border-top: 2px solid var(--ink); margin-top: 4px; padding-top: 10px; }
+    .actions { max-width: 800px; margin: 16px auto 0; display: flex; gap: 10px; justify-content: flex-end; padding: 0 8px; }
+    .actions a, .actions button { font: inherit; padding: 8px 16px; border-radius: 8px; border: 1px solid var(--line); background: #fff; color: var(--ink); text-decoration: none; cursor: pointer; }
+    .actions .primary { background: var(--accent); color: #fff; border-color: var(--accent); }
+    @media print { body { background: #fff; } .sheet { box-shadow: none; margin: 0; padding: 24px; } .actions { display: none; } }
+    @media (max-width: 600px) { .sheet { padding: 24px 16px; margin: 0; border-radius: 0; } .meta { text-align: left; } }
+  </style>
+</head>
+<body>
+  <% const paidSoFar = invoice.status === 'pending' ? Number(invoice.amount_paid) || 0 : (invoice.waived_reason ? 0 : invoice.amount);
+     const owed = invoice.status === 'pending' ? invoice.amount - (Number(invoice.amount_paid) || 0) : 0;
+     const net = invoice.amount - (Number(invoice.tax_amount) || 0);
+     const label = invoice.waived_reason ? 'Waived' : { paid: 'Paid', pending: owed < invoice.amount ? 'Part paid' : 'Due', canceled: 'Canceled', refunded: 'Refunded' }[invoice.status] || invoice.status;
+     const m = (v) => (v / 100).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }); %>
+  <div class="actions">
+    <% if (invoice.status === 'pending') { %><a class="primary" href="/pay/<%= invoice.id %>">Pay online</a><% } %>
+    <button type="button" onclick="window.print()">Print or save as PDF</button>
+  </div>
+  <div class="sheet">
+    <div class="top">
+      <div>
+        <h1><%= invoice.status === 'paid' && !invoice.waived_reason ? 'Receipt' : 'Invoice' %></h1>
+        <div class="from"><strong><%= businessName %></strong><% if (business.address) { %>
+<%= business.address %><% } %><% if (business.email) { %>
+<%= business.email %><% } %><% if (business.phone) { %>
+<%= business.phone %><% } %><% if (business.taxId) { %>
+Tax ID: <%= business.taxId %><% } %></div>
+      </div>
+      <div class="meta">
+        <div><strong><%= invoice.invoice_number %></strong></div>
+        <div class="muted">Issued <%= String(invoice.created_at).slice(0, 10) %></div>
+        <% if (invoice.due_date) { %><div class="muted">Due <%= String(invoice.due_date).slice(0, 10) %></div><% } %>
+        <% if (invoice.paid_at && invoice.status === 'paid') { %><div class="muted">Paid <%= String(invoice.paid_at).slice(0, 10) %></div><% } %>
+        <div style="margin-top:8px"><span class="status <%= invoice.status %>"><%= label %></span></div>
+      </div>
+    </div>
+
+    <div style="margin-top:28px">
+      <div class="muted" style="font-size:12px;text-transform:uppercase;letter-spacing:.06em">Billed to</div>
+      <div class="to"><strong><%= invoice.client_name %></strong>
+<%= invoice.client_email %></div>
+    </div>
+
+    <table>
+      <thead><tr><th>Description</th><th class="num">Amount</th></tr></thead>
+      <tbody>
+        <tr>
+          <td><%= invoice.description || 'Services' %><% if (invoice.period_start && invoice.period_end) { %><div class="muted"><%= String(invoice.period_start).slice(0, 10) %> to <%= String(invoice.period_end).slice(0, 10) %></div><% } %></td>
+          <td class="num"><%= m(net) %> <%= invoice.currency %></td>
+        </tr>
+      </tbody>
+    </table>
+
+    <div class="totals">
+      <% if (Number(invoice.tax_amount) > 0) { %>
+        <div><span>Subtotal</span><span><%= m(net) %></span></div>
+        <div><span><%= invoice.tax_name %> (<%= invoice.tax_percent %>%)</span><span><%= m(invoice.tax_amount) %></span></div>
+      <% } %>
+      <div class="grand"><span>Total</span><span><%= m(invoice.amount) %> <%= invoice.currency %></span></div>
+      <% if (paidSoFar > 0) { %><div><span>Paid</span><span><%= m(paidSoFar) %></span></div><% } %>
+      <% if (Number(invoice.refunded_amount) > 0) { %><div><span>Refunded</span><span><%= m(invoice.refunded_amount) %></span></div><% } %>
+      <% if (invoice.status === 'pending') { %><div class="grand"><span>Balance due</span><span><%= m(owed) %> <%= invoice.currency %></span></div><% } %>
+    </div>
+
+    <% if (payments.length) { %>
+      <table>
+        <thead><tr><th>Payment received</th><th>How</th><th class="num">Amount</th></tr></thead>
+        <tbody>
+          <% payments.forEach(p => { %>
+            <tr>
+              <td><%= String(p.paid_at).slice(0, 10) %></td>
+              <td><%= { paystack: 'Card or mobile money (Paystack)', manual: 'Bank, cash or mobile money', part: 'Part payment', credit: 'Account credit', overpayment: 'Extra, kept as credit' }[p.via] || p.via %></td>
+              <td class="num"><%= m(p.amount) %></td>
+            </tr>
+          <% }) %>
+        </tbody>
+      </table>
+    <% } %>
+
+    <% if (invoice.waived_reason) { %><p class="muted" style="margin-top:24px">This invoice was waived: <%= invoice.waived_reason %>.</p><% } %>
+    <p class="muted" style="margin-top:32px;font-size:13px">Thank you for your business.</p>
+  </div>
+</body>
+</html>
