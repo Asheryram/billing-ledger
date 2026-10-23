@@ -9,6 +9,7 @@ const service = require('../subscriptions');
 const { requireAdmin } = require('../middleware/auth');
 const { INTERVALS, addDays, toDate, isoDate } = require('../licensing/time');
 const { balanceOf, isBlockingOneTime, oneTimeAsSubscription, computeStage } = require('../licensing/stage');
+const runningCosts = require('../runningCosts');
 
 // Checked on each route: this router is mounted on /admin itself, so a router-wide check
 // would also lock the login page.
@@ -73,15 +74,17 @@ router.get('/reports', requireAdmin, async (req, res) => {
   const payments = await sql("SELECT amount, via, paid_at FROM invoice_payments WHERE paid_at >= ? AND via != 'credit'", [since]);
   const refunds = await sql("SELECT amount, occurred_at FROM transactions WHERE category = 'Refunds' AND type = 'expense' AND occurred_at >= ?", [since.slice(0, 10)]);
   const waived = await sql('SELECT amount, amount_paid, paid_at FROM invoices WHERE waived_reason IS NOT NULL AND paid_at >= ?', [since]);
+  const providerPaid = await sql("SELECT amount, occurred_at FROM transactions WHERE category = 'Running costs' AND type = 'expense' AND occurred_at >= ?", [since.slice(0, 10)]);
   const months = [];
   for (let i = 5; i >= 0; i--) {
     const d = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - i, 1));
-    months.push({ key: monthKey(d), collected: 0, refunded: 0, waived: 0 });
+    months.push({ key: monthKey(d), collected: 0, refunded: 0, waived: 0, providers: 0 });
   }
   const byKey = new Map(months.map((m) => [m.key, m]));
   for (const p of payments) byKey.get(monthKey(p.paid_at)) && (byKey.get(monthKey(p.paid_at)).collected += Number(p.amount));
   for (const r of refunds) byKey.get(String(r.occurred_at).slice(0, 7)) && (byKey.get(String(r.occurred_at).slice(0, 7)).refunded += Number(r.amount));
   for (const w of waived) byKey.get(monthKey(w.paid_at)) && (byKey.get(monthKey(w.paid_at)).waived += Number(w.amount) - Number(w.amount_paid));
+  for (const p of providerPaid) byKey.get(String(p.occurred_at).slice(0, 7)) && (byKey.get(String(p.occurred_at).slice(0, 7)).providers += Number(p.amount));
 
   const [credit] = await sql('SELECT COALESCE(SUM(amount), 0) AS total FROM credit_entries');
   res.render(
@@ -204,6 +207,41 @@ router.get('/export/:kind.csv', requireAdmin, async (req, res) => {
   res.setHeader('Content-Type', 'text/csv; charset=utf-8');
   res.setHeader('Content-Disposition', `attachment; filename="${req.params.kind}-${isoDate(new Date())}.csv"`);
   res.send(`﻿${csv(rows, spec.columns)}`);
+});
+
+// ---------------------------------------------------------------- running costs
+
+router.get('/running-costs', requireAdmin, async (req, res) => {
+  const now = new Date();
+  const bills = await runningCosts.providerBills(now);
+  const totals = { overdue: 0, next30: 0, monthlyCost: 0, monthlyMargin: 0 };
+  for (const bill of bills) {
+    if (bill.state === 'overdue') totals.overdue += bill.cost;
+    else if (bill.days <= 30) totals.next30 += bill.cost;
+    const months = INTERVALS[bill.sub.billing_interval] || 1;
+    totals.monthlyCost += bill.cost / months;
+    totals.monthlyMargin += bill.margin / months;
+  }
+  totals.monthlyCost = Math.round(totals.monthlyCost);
+  totals.monthlyMargin = Math.round(totals.monthlyMargin);
+  res.render(
+    'running-costs',
+    viewVars({
+      bills,
+      totals,
+      payments: await db.listProviderPayments(50),
+      msg: typeof req.query.msg === 'string' ? req.query.msg.slice(0, 200) : '',
+      err: typeof req.query.err === 'string' ? req.query.err.slice(0, 200) : '',
+    })
+  );
+});
+
+router.post('/running-costs/:subId/paid', requireAdmin, async (req, res) => {
+  const sub = await store.getSubscription(req.params.subId);
+  if (!sub) return res.redirect('/admin/running-costs');
+  const result = await runningCosts.payProvider(sub, { amount: Math.round(parseFloat(req.body.amount) * 100), note: (req.body.note || '').trim() });
+  const query = result.ok ? `msg=${encodeURIComponent(`Recorded. Next ${sub.provider_name || 'provider'} bill: ${isoDate(result.nextDue)}.`)}` : `err=${encodeURIComponent(result.reason)}`;
+  res.redirect(`/admin/running-costs?${query}`);
 });
 
 router.get('/audit', requireAdmin, async (req, res) => {

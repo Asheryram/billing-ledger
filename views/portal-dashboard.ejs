@@ -66,6 +66,8 @@
 
     <div class="card">
       <h2>Your invoices</h2>
+      <% const owing = invoices.filter(i => i.status === 'pending'); const owed = owing.reduce((s, i) => s + i.amount - (Number(i.amount_paid) || 0), 0); %>
+      <% if (owing.length) { %><p><strong>You owe <%= money(owed) %> <%= currency %></strong> on <%= owing.length %> invoice<%= owing.length === 1 ? '' : 's' %>. Pay any of them below.</p><% } else { %><p class="muted">Nothing to pay right now.</p><% } %>
       <% if (invoices.length === 0) { %>
         <p class="empty-state">No invoices yet.</p>
       <% } else { %>
@@ -85,7 +87,11 @@
               <tr>
                 <td><%= inv.invoice_number %></td>
                 <td><%= inv.description || '—' %></td>
-                <td><%= money(inv.amount) %> <%= inv.currency %></td>
+                <td>
+                  <%= money(inv.status === 'pending' ? inv.amount - (Number(inv.amount_paid) || 0) : inv.amount) %> <%= inv.currency %>
+                  <% if (inv.status === 'pending' && Number(inv.amount_paid) > 0) { %><div class="muted" style="font-size:0.8rem">still owed, of <%= money(inv.amount) %>; <%= money(inv.amount_paid) %> paid</div><% } %>
+                  <% if (Number(inv.refunded_amount) > 0) { %><div class="muted" style="font-size:0.8rem"><%= money(inv.refunded_amount) %> refunded</div><% } %>
+                </td>
                 <td>
                   <% if (inv.status === 'paid') { %>
                     <span class="badge badge-paid">Paid</span>

@@ -104,21 +104,22 @@
           <h2>Collections by month</h2>
           <div class="table-wrap">
             <table>
-              <thead><tr><th>Month</th><th>Collected</th><th>Refunded</th><th>Waived</th><th>Net</th></tr></thead>
+              <thead><tr><th>Month</th><th>Collected</th><th>Refunded</th><th>Paid to providers</th><th>Waived</th><th>Your earnings</th></tr></thead>
               <tbody>
                 <% months.forEach(m => { %>
                   <tr>
                     <td><%= m.key %></td>
                     <td><%= money(m.collected) %></td>
                     <td><%= money(m.refunded) %></td>
+                    <td><%= money(m.providers) %></td>
                     <td><%= money(m.waived) %></td>
-                    <td><strong><%= money(m.collected - m.refunded) %></strong></td>
+                    <td><strong><%= money(m.collected - m.refunded - m.providers) %></strong></td>
                   </tr>
                 <% }) %>
               </tbody>
             </table>
           </div>
-          <p class="muted" style="font-size:0.82rem">Collected counts money that actually arrived, part payments included. Credit used on an invoice is not counted again.</p>
+          <p class="muted" style="font-size:0.82rem">Collected counts money that actually arrived, part payments included. Credit used on an invoice is not counted again. Your earnings are what is left after refunds and what you paid providers (see <a href="/admin/running-costs">Running costs</a>).</p>
         </div>
 
         <div class="card">

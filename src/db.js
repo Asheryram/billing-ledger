@@ -32,7 +32,7 @@ const INVOICE_PREFIX = process.env.INVOICE_PREFIX || 'SAGEINV';
 // A database already at this version skips migrate() entirely, which matters on a
 // serverless host: each cold start used to run every statement below, one network round
 // trip each, and took long enough that client apps gave up waiting for their licence.
-const SCHEMA_VERSION = '2026-10-23.1';
+const SCHEMA_VERSION = '2026-10-23.2';
 
 async function init() {
   // A local file is shared with scripts and the daily job: wait a moment for a lock
@@ -348,6 +348,12 @@ async function migrate() {
     'ALTER TABLE projects ADD COLUMN sms_numbers TEXT',
     'ALTER TABLE projects ADD COLUMN notice_note TEXT',
     'ALTER TABLE projects ADD COLUMN public_notice TEXT',
+    // Running costs: who you pay to keep a subscription's service going, how much, and when
+    // they bill you next. The client's payment for it is mostly passed on, not earnings.
+    'ALTER TABLE subscriptions ADD COLUMN provider_name TEXT',
+    'ALTER TABLE subscriptions ADD COLUMN provider_cost INTEGER NOT NULL DEFAULT 0',
+    'ALTER TABLE subscriptions ADD COLUMN provider_next_due TEXT',
+    'ALTER TABLE subscriptions ADD COLUMN client_pays_provider INTEGER NOT NULL DEFAULT 0',
   ]) {
     try {
       await client.execute(stmt);
@@ -446,6 +452,20 @@ async function migrate() {
       amount INTEGER NOT NULL,
       created_at TEXT NOT NULL,
       invoice_id TEXT
+    )
+  `);
+
+  // Each payment you made to a provider (host, registrar, database) for a subscription.
+  await client.execute(`
+    CREATE TABLE IF NOT EXISTS provider_payments (
+      id TEXT PRIMARY KEY,
+      subscription_id TEXT NOT NULL REFERENCES subscriptions(id),
+      provider_name TEXT,
+      period_due TEXT,
+      amount INTEGER NOT NULL,
+      currency TEXT NOT NULL,
+      note TEXT,
+      paid_at TEXT NOT NULL
     )
   `);
 
@@ -1285,6 +1305,54 @@ async function updateProjectMessages(id, { smsNumbers, noticeNote, publicNotice 
   });
 }
 
+// What it costs you to keep a subscription's service running.
+async function setProviderCost(subscriptionId, { providerName, providerCost, providerNextDue, clientPaysProvider }) {
+  await client.execute({
+    sql: 'UPDATE subscriptions SET provider_name = ?, provider_cost = ?, provider_next_due = ?, client_pays_provider = ? WHERE id = ?',
+    args: [
+      String(providerName || '').trim().slice(0, 100) || null,
+      Math.max(0, Number(providerCost) || 0),
+      providerNextDue || null,
+      clientPaysProvider ? 1 : 0,
+      subscriptionId,
+    ],
+  });
+}
+
+// Records paying a provider for one billing period, as an expense, and moves the next due
+// date on. Only while the due date is still the one being paid, so a double click pays once.
+async function recordProviderPayment(sub, { amount, note, paidAt = new Date(), nextDue }) {
+  const moved = await client.execute({
+    sql: 'UPDATE subscriptions SET provider_next_due = ? WHERE id = ? AND provider_next_due IS ?',
+    args: [nextDue, sub.id, sub.provider_next_due || null],
+  });
+  if (moved.rowsAffected === 0) return false;
+  const when = new Date(paidAt).toISOString();
+  await client.execute({
+    sql: 'INSERT INTO provider_payments (id, subscription_id, provider_name, period_due, amount, currency, note, paid_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+    args: [generateId(), sub.id, sub.provider_name || null, sub.provider_next_due || null, amount, sub.currency, note || null, when],
+  });
+  const category = await createCategory({ name: 'Running costs', type: 'expense' });
+  await createTransaction({
+    categoryId: category.id,
+    amount,
+    currency: sub.currency,
+    description: `${sub.provider_name || 'Provider'} for ${sub.client_name} / ${sub.plan_name}${note ? ` (${note})` : ''}`,
+    occurredAt: when.slice(0, 10),
+  });
+  return true;
+}
+
+async function listProviderPayments(limit = 100) {
+  const result = await client.execute({
+    sql: `SELECT pp.*, s.plan_name, c.name AS client_name FROM provider_payments pp
+          JOIN subscriptions s ON s.id = pp.subscription_id JOIN clients c ON c.id = s.client_id
+          ORDER BY pp.paid_at DESC LIMIT ?`,
+    args: [limit],
+  });
+  return result.rows;
+}
+
 async function updateProjectBilling(id, { graceDays, suspendAfterDays, invoiceLeadDays, billingEmails }) {
   const n = (value) => (value === null || value === undefined || value === '' ? null : Number(value));
   const emails = String(billingEmails || '')
@@ -1799,6 +1867,9 @@ module.exports = {
   markPaid,
   markPaidManually,
   updateProjectBilling,
+  setProviderCost,
+  recordProviderPayment,
+  listProviderPayments,
   updateProjectMessages,
   getOwnerSecurity,
   setOwnerTotp,
