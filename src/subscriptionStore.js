@@ -34,6 +34,8 @@ const EDITABLE = new Set([
   'provider_cost',
   'provider_next_due',
   'client_pays_provider',
+  'next_amount',
+  'next_amount_from',
 ]);
 
 const LIST_SQL = `

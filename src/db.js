@@ -32,7 +32,7 @@ const INVOICE_PREFIX = process.env.INVOICE_PREFIX || 'SAGEINV';
 // A database already at this version skips migrate() entirely, which matters on a
 // serverless host: each cold start used to run every statement below, one network round
 // trip each, and took long enough that client apps gave up waiting for their licence.
-const SCHEMA_VERSION = '2026-10-23.2';
+const SCHEMA_VERSION = '2026-10-23.3';
 
 async function init() {
   // A local file is shared with scripts and the daily job: wait a moment for a lock
@@ -354,6 +354,9 @@ async function migrate() {
     'ALTER TABLE subscriptions ADD COLUMN provider_cost INTEGER NOT NULL DEFAULT 0',
     'ALTER TABLE subscriptions ADD COLUMN provider_next_due TEXT',
     'ALTER TABLE subscriptions ADD COLUMN client_pays_provider INTEGER NOT NULL DEFAULT 0',
+    // A price change waiting to take effect: the new price, and the first period it applies to.
+    'ALTER TABLE subscriptions ADD COLUMN next_amount INTEGER',
+    'ALTER TABLE subscriptions ADD COLUMN next_amount_from TEXT',
   ]) {
     try {
       await client.execute(stmt);
@@ -1353,6 +1356,20 @@ async function listProviderPayments(limit = 100) {
   return result.rows;
 }
 
+// Changes the price on a renewal invoice already issued but not yet paid at all, keeping
+// its discount, extra charges and tax right. Returns false when anything has been paid on it.
+async function repriceUnpaidInvoice(invoiceId, delta) {
+  const invoice = await getInvoice(invoiceId);
+  if (!invoice || invoice.status !== 'pending' || Number(invoice.amount_paid) > 0) return false;
+  const percent = Number(invoice.tax_percent) || 0;
+  const taxDelta = percent > 0 ? Math.round((delta * percent) / 100) : 0;
+  const result = await client.execute({
+    sql: "UPDATE invoices SET amount = amount + ?, tax_amount = tax_amount + ? WHERE id = ? AND status = 'pending' AND amount_paid = 0 AND amount + ? > 0",
+    args: [delta + taxDelta, taxDelta, invoiceId, delta + taxDelta],
+  });
+  return result.rowsAffected > 0;
+}
+
 async function updateProjectBilling(id, { graceDays, suspendAfterDays, invoiceLeadDays, billingEmails }) {
   const n = (value) => (value === null || value === undefined || value === '' ? null : Number(value));
   const emails = String(billingEmails || '')
@@ -1867,6 +1884,7 @@ module.exports = {
   markPaid,
   markPaidManually,
   updateProjectBilling,
+  repriceUnpaidInvoice,
   setProviderCost,
   recordProviderPayment,
   listProviderPayments,

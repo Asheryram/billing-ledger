@@ -157,6 +157,38 @@ LICENSE_PUBLIC_KEY=<%= publicKey %></pre>
             </details>
           <% } %>
 
+          <details class="edit-project" <%= sub.next_amount ? 'open' : '' %>>
+            <summary>Change price<%= sub.next_amount ? ` (to ${money(sub.next_amount)} from ${sub.next_amount_from.slice(0, 10)})` : '' %></summary>
+            <div class="edit-form">
+              <% if (sub.next_amount) { %>
+                <p><strong><%= money(sub.amount) %> <%= sub.currency %></strong> now, <strong><%= money(sub.next_amount) %> <%= sub.currency %></strong> from <strong><%= sub.next_amount_from.slice(0, 10) %></strong>. The client has been told.</p>
+                <form method="POST" action="/admin/subscriptions/<%= sub.id %>/price/cancel" style="margin-bottom:12px">
+                  <input type="hidden" name="reason" value="canceled from the subscription page">
+                  <button type="submit" class="btn-secondary btn-sm">Call off this change</button>
+                </form>
+              <% } %>
+              <p class="muted">The client and the project's billing contacts are emailed the new price and the date. It never changes a period already paid or being billed; an invoice already sent for a period at the new price is updated if nothing has been paid on it.</p>
+              <form method="POST" action="/admin/subscriptions/<%= sub.id %>/price">
+                <label>New price (<%= sub.currency %>)
+                  <input type="number" name="amount" min="0.01" step="0.01" required>
+                </label>
+                <label>From
+                  <select name="when">
+                    <option value="next">The next renewal (<%= sub.paid_through.slice(0, 10) %>)</option>
+                    <option value="date">A later date</option>
+                  </select>
+                </label>
+                <label>Date (if a later date)
+                  <input type="date" name="from">
+                </label>
+                <label>Reason (goes in the notice)
+                  <input type="text" name="reason" required placeholder="e.g. Our hosting provider raised its prices">
+                </label>
+                <button type="submit" class="btn-sm">Change price and tell the client</button>
+              </form>
+            </div>
+          </details>
+
           <details class="edit-project">
             <summary>Provider cost<%= Number(sub.provider_cost) ? ` (${sub.provider_name || 'provider'}: ${money(sub.provider_cost)} ${sub.currency})` : '' %></summary>
             <div class="edit-form">
