@@ -27,8 +27,9 @@ done, walk it through the whole life of a client project and these checks:
 
 ## Do first (setup, not code)
 
-- [ ] **Set `PUBLIC_URL` in Vercel** to `https://svge-billing-ledger.vercel.app`. Every link
-  in an email is built from it; without it, links fall back to the request.
+- [ ] **Optional: `PUBLIC_URL`.** Not needed on Vercel: links in emails use the project's main
+  address (`https://svge-billing-ledger.vercel.app`) automatically. Set it only for a custom
+  domain or another host.
 - [ ] **Set your business details** for printed invoices: `BUSINESS_ADDRESS`, `BUSINESS_EMAIL`,
   `BUSINESS_PHONE`, `BUSINESS_TAX_ID`.
 - [ ] **Turn on two-factor sign-in** under Account and sign-in.

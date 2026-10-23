@@ -262,6 +262,17 @@ test('links in emails use PUBLIC_URL, never the Host header someone sent', () =>
   } finally {
     process.env.PUBLIC_URL = '';
   }
+  // Not set: on Vercel's production deploy, the project's main address Vercel provides.
+  process.env.VERCEL_ENV = 'production';
+  process.env.VERCEL_PROJECT_PRODUCTION_URL = 'svge-billing-ledger.vercel.app';
+  try {
+    assert.equal(baseUrl(req), 'https://svge-billing-ledger.vercel.app');
+    process.env.VERCEL_ENV = 'preview';
+    assert.equal(baseUrl(req), 'https://evil.example.com', 'a preview deploy keeps its own address');
+  } finally {
+    delete process.env.VERCEL_ENV;
+    delete process.env.VERCEL_PROJECT_PRODUCTION_URL;
+  }
 });
 
 // ---------------------------------------------------------------- sessions and sign-in
