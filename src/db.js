@@ -28,6 +28,12 @@ console.log(
 
 const INVOICE_PREFIX = process.env.INVOICE_PREFIX || 'SAGEINV';
 
+// Bump this whenever migrate() below changes (a new table, column, index or backfill).
+// A database already at this version skips migrate() entirely, which matters on a
+// serverless host: each cold start used to run every statement below, one network round
+// trip each, and took long enough that client apps gave up waiting for their licence.
+const SCHEMA_VERSION = '2026-10-23.1';
+
 async function init() {
   // A local file is shared with scripts and the daily job: wait a moment for a lock
   // instead of failing at once. (Turso has no such locks and ignores this.)
@@ -38,6 +44,25 @@ async function init() {
       // Not supported here; carry on.
     }
   }
+
+  // One query in the usual case: already up to date, nothing to do.
+  try {
+    const current = await client.execute("SELECT value FROM schema_meta WHERE key = 'version'");
+    if (current.rows[0] && current.rows[0].value === SCHEMA_VERSION) return;
+  } catch (err) {
+    // No schema_meta table yet: a new database, or one from before versions existed.
+  }
+
+  await migrate();
+  await client.execute('CREATE TABLE IF NOT EXISTS schema_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)');
+  await client.execute({
+    sql: "INSERT INTO schema_meta (key, value) VALUES ('version', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+    args: [SCHEMA_VERSION],
+  });
+}
+
+// Creates and upgrades every table. Safe to run any number of times.
+async function migrate() {
   await client.execute(`
     CREATE TABLE IF NOT EXISTS clients (
       id TEXT PRIMARY KEY,

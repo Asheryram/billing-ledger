@@ -431,12 +431,27 @@ test('on upgrade, a project that already had a subscription keeps that subscript
   const sub = await subscribe(clientRecord, project, 'App', '2027-03-20T00:00:00.000Z');
   await db.raw.execute({ sql: 'UPDATE projects SET app_key = NULL WHERE id = ?', args: [project.id] }); // as it was before
 
+  // A database from before this version has an older schema version (or none).
+  await db.raw.execute("DELETE FROM schema_meta WHERE key = 'version'");
   await db.init(); // what starting the new version does
 
   const upgraded = await db.getProject(project.id);
   assert.equal(upgraded.app_key, sub.app_key, 'an app already pointed at the old key carries on working');
   const bare = await db.createProject({ clientId: clientRecord.id, name: 'Never had a subscription' });
   await db.raw.execute({ sql: 'UPDATE projects SET app_key = NULL WHERE id = ?', args: [bare.id] });
+  await db.raw.execute("DELETE FROM schema_meta WHERE key = 'version'");
   await db.init();
   assert.match((await db.getProject(bare.id)).app_key, /^app_[0-9a-f]{24}$/, 'every project ends up with a key');
+});
+
+test('a database that is already up to date starts with a single query', async () => {
+  const seen = [];
+  const original = db.raw.execute.bind(db.raw);
+  db.raw.execute = (statement) => (seen.push(statement), original(statement));
+  try {
+    await db.init();
+  } finally {
+    db.raw.execute = original;
+  }
+  assert.ok(seen.length <= 2, `startup ran ${seen.length} statements`);
 });
