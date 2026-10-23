@@ -98,9 +98,12 @@ test('a one-time item allowed to limit the project goes through every stage, and
   assert.equal((await licenceFor(project, at('2026-11-15'))).stage, 'restricted');
   const late = await licenceFor(project, at('2026-12-15'));
   assert.equal(late.stage, 'suspended');
-  assert.match(late.message, /payment for Final project payment/);
-  assert.equal(late.payUrl, `${BASE}/pay/${item.id}`);
-  assert.deepEqual(late.subscriptions.map((s) => [s.name, s.interval, s.stage]), [['Final project payment', 'once', 'suspended']]);
+  // The app is told a payment to its developer is overdue, and where to look: never what it is.
+  assert.match(late.message, /payment to your developer is long overdue/);
+  assert.doesNotMatch(late.message, /Final project payment/);
+  assert.equal(late.payUrl, `${BASE}/portal`);
+  assert.deepEqual(late.subscriptions, [], 'a project fee is not one of the app\'s subscriptions');
+  assert.deepEqual(late.invoices, [], 'nor one of its invoices');
 
   const mail = mailbox();
   await service.recordPayment(item, 'ref-final', { base: BASE, paidAt: at('2026-12-15'), deps: mail.deps });
@@ -116,9 +119,7 @@ test('a one-time item NOT allowed to limit the project never stops the app, howe
 
   const payload = await licenceFor(project, at('2026-12-01'));
   assert.equal(payload.stage, 'active');
-  assert.equal(payload.invoices.length, 1, 'it is still shown as owed');
-  assert.equal(payload.invoices[0].oneTime, true);
-  assert.equal(payload.invoices[0].pausesProject, false);
+  assert.equal(payload.invoices.length, 0, 'the app never sees the developer\'s own fees; the client sees them in their billing account');
 });
 
 test('a project stands at the worst of its subscriptions and its one-time items together', async () => {
@@ -128,7 +129,7 @@ test('a project stands at the worst of its subscriptions and its one-time items 
 
   const payload = await licenceFor(project, at('2026-11-15'));
   assert.equal(payload.stage, 'restricted', 'the unpaid setup fee limits the app even though the plan is paid');
-  assert.deepEqual(payload.subscriptions.map((s) => [s.name, s.stage]).sort(), [['App', 'active'], ['Setup fee', 'restricted']]);
+  assert.deepEqual(payload.subscriptions.map((s) => [s.name, s.stage]), [['App', 'active']], 'the app lists only its own subscriptions');
 });
 
 test('a one-time item uses its own grace and suspend days', async () => {
@@ -169,9 +170,7 @@ test('a part payment leaves the rest owed, keeps the item holding the app back, 
 
   const payload = await licenceFor(project, at('2026-11-15'));
   assert.equal(payload.stage, 'restricted', 'still limited until it is paid in full');
-  assert.equal(payload.invoices[0].amount, 30000, 'the app is shown what is still owed');
-  assert.equal(payload.invoices[0].total, 50000);
-  assert.equal(payload.invoices[0].paid, 20000);
+  assert.deepEqual(payload.invoices, [], 'the amounts stay between the developer and the client');
   assert.equal(await incomeFor(item.id), 20000);
   assert.deepEqual(mail.subjects(clientRecord.email), [`Part payment received: ${item.invoice_number}`]);
 

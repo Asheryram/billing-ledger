@@ -344,6 +344,25 @@ router.post('/:id/reactivate', async (req, res) => {
   back(res, sub.id, { msg: 'Reactivated.' });
 });
 
+// What it costs you to keep this service running: who you pay, how much, and when they bill
+// you next. "Client pays the provider" means it never appears on your Running costs.
+router.post('/:id/provider', async (req, res) => {
+  const sub = await store.getSubscription(req.params.id);
+  if (!sub) return res.status(404).send('Subscription not found');
+  const cost = req.body.providerCost ? Math.round(parseFloat(req.body.providerCost) * 100) : 0;
+  if (Number.isNaN(cost) || cost < 0) return back(res, sub.id, { err: 'The provider cost is not valid.' });
+  const nextDue = req.body.providerNextDue ? parseDateInput(req.body.providerNextDue) : null;
+  if (req.body.providerNextDue && !nextDue) return back(res, sub.id, { err: 'Enter the provider\'s next billing date as a real date.' });
+  await db.setProviderCost(sub.id, {
+    providerName: req.body.providerName,
+    providerCost: cost,
+    providerNextDue: nextDue ? nextDue.toISOString() : null,
+    clientPaysProvider: req.body.clientPaysProvider === '1',
+  });
+  await store.addEvent(sub.id, 'provider_cost', `${(req.body.providerName || 'Provider').trim()}, ${(cost / 100).toFixed(2)} ${sub.currency}${nextDue ? `, next bill ${isoDate(nextDue)}` : ''}${req.body.clientPaysProvider === '1' ? ', paid by the client directly' : ''}`);
+  back(res, sub.id, { msg: 'Provider cost saved. It shows on Running costs.' });
+});
+
 router.post('/:id/pause', async (req, res) => {
   const sub = await store.getSubscription(req.params.id);
   if (!sub) return res.status(404).send('Subscription not found');

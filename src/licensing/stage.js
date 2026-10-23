@@ -212,11 +212,25 @@ function buildProjectLicensePayload(project, aggregate, { clientName, now, ttlHo
   const far = new Date(issuedAt.getTime() + TEN_YEARS_MS).toISOString();
   const info = worst ? worst.info : { stage: 'active', dueAt: far, graceEndsAt: far, suspendsAt: far, daysUntilDue: 3650, exempt: true };
 
+  // What the app shows is about the app: its subscriptions and their renewal invoices. A
+  // one-time item (the developer's own project fees) is between the developer and the client,
+  // seen in the client's billing account, never inside the app. If one is holding the app
+  // back, the app only says that a payment is overdue and where to look.
+  const appInvoices = invoices.filter((invoice) => invoice.subscription_id);
+  const portal = base ? `${base.replace(/\/$/, '')}/portal` : null;
+  const blockedByProjectFee = Boolean(worst && worst.sub.billing_interval === 'once' && !aggregate.exempt && worst.info.stage !== 'active');
+
   let message = '';
   if (worst && !aggregate.exempt) {
     const ctx = { dueDate: info.dueAt.slice(0, 10), graceDate: info.graceEndsAt.slice(0, 10) };
     message = MESSAGES[info.stage](info, ctx);
-    if (worst.sub.billing_interval === 'once') {
+    if (blockedByProjectFee) {
+      message = {
+        grace: 'A payment to your developer is overdue. Everything keeps working for now; please check your billing account.',
+        restricted: 'A payment to your developer is overdue, so new orders and sign-ups are paused. Payouts and refunds still work. Please check your billing account.',
+        suspended: 'A payment to your developer is long overdue, so the service is paused. Payouts and refunds still work. Please check your billing account.',
+      }[worst.info.stage] || '';
+    } else if (worst.sub.billing_interval === 'once') {
       const what = `the payment for ${worst.sub.plan_name}`;
       message = message
         .replace('Your subscription renews on', `${what[0].toUpperCase()}${what.slice(1)} is due on`)
@@ -232,7 +246,7 @@ function buildProjectLicensePayload(project, aggregate, { clientName, now, ttlHo
   const nameOf = new Map(aggregate.items.map(({ sub }) => [sub.id, sub.plan_name]));
   // `amount` is what is still owed, so a client app that only shows `amount` shows the
   // right figure after a part payment; `total` and `paid` give the whole picture.
-  const openInvoices = invoices.map((invoice) => ({
+  const openInvoices = appInvoices.map((invoice) => ({
     number: invoice.invoice_number,
     amount: balanceOf(invoice),
     total: Number(invoice.amount),
@@ -249,10 +263,11 @@ function buildProjectLicensePayload(project, aggregate, { clientName, now, ttlHo
   }));
 
   // The most useful single link: the invoice for whatever is furthest behind.
-  const first =
-    invoices.find((invoice) => worst && (invoice.subscription_id === worst.sub.id || invoice.id === worst.sub.invoice_id)) || invoices[0];
+  const first = blockedByProjectFee
+    ? null
+    : appInvoices.find((invoice) => worst && invoice.subscription_id === worst.sub.id) || appInvoices[0];
   const root = base ? base.replace(/\/$/, '') : null;
-  const payUrl = first && root ? `${root}/pay/${first.id}` : root ? `${root}/portal` : null;
+  const payUrl = first && root ? `${root}/pay/${first.id}` : portal;
 
   return {
     v: 1,
@@ -265,7 +280,7 @@ function buildProjectLicensePayload(project, aggregate, { clientName, now, ttlHo
     graceEndsAt: info.graceEndsAt,
     suspendsAt: info.suspendsAt,
     message,
-    subscriptions: aggregate.items.map(({ sub, info: subInfo }) => ({
+    subscriptions: aggregate.items.filter(({ sub }) => sub.billing_interval !== 'once').map(({ sub, info: subInfo }) => ({
       name: sub.plan_name,
       amount: sub.amount,
       currency: sub.currency,

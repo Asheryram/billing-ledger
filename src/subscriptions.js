@@ -703,6 +703,19 @@ async function runDaily({ now = new Date(), base, dryRun = false, deps } = {}) {
     summary.errors.push(`check-ins: ${err.message}`);
   }
 
+  // 5b. Provider bills you need to pay in the next three days (or already overdue).
+  summary.providerBills = [];
+  try {
+    const { providerBills } = require('./runningCosts');
+    for (const bill of await providerBills(now)) {
+      if (bill.days <= 3) {
+        summary.providerBills.push(`${bill.sub.provider_name || 'Provider'}: ${money(bill.cost)} ${bill.sub.currency} for ${bill.sub.client_name} / ${bill.sub.plan_name}, ${bill.days < 0 ? `${-bill.days} day(s) overdue` : `due ${bill.due}`}${bill.covered ? '' : ' (client has not paid you yet)'}`);
+      }
+    }
+  } catch (err) {
+    summary.errors.push(`provider bills: ${err.message}`);
+  }
+
   // 6. A project that just stopped is urgent: its own email, not a line in the summary.
   if (summary.suspended.length && !dryRun) {
     await d.sendAdminEmail({
@@ -713,7 +726,7 @@ async function runDaily({ now = new Date(), base, dryRun = false, deps } = {}) {
 
   // 7. One short email to the admin, only when something actually happened.
   const interesting =
-    summary.reconciled.length || summary.applied.length || summary.invoicesCreated.length || summary.stageChanges.length || summary.errors.length || summary.silentApps.length;
+    summary.reconciled.length || summary.applied.length || summary.invoicesCreated.length || summary.stageChanges.length || summary.errors.length || summary.silentApps.length || summary.providerBills.length;
   if (interesting && !dryRun) {
     const lines = [
       ['Payments found by the daily check', summary.reconciled],
@@ -722,6 +735,7 @@ async function runDaily({ now = new Date(), base, dryRun = false, deps } = {}) {
       ['Stage changes', summary.stageChanges],
       ['Reminders sent', summary.notices],
       ['Apps not checking in', summary.silentApps],
+      ['Pay your providers', summary.providerBills],
       ['Problems', summary.errors],
     ]
       .filter(([, items]) => items.length)

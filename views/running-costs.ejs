@@ -1,0 +1,117 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Running costs | <%= businessName %></title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+  <div class="app-shell">
+    <%- include('partials/sidebar', { active: 'running-costs' }) %>
+    <main class="app-main">
+      <div class="container">
+        <h1>Running costs</h1>
+        <p class="muted">What you pay providers (hosting, domains, databases) to keep your clients' services running. A client's payment for these is mostly passed on: only the difference is yours. Set the provider and cost on each subscription, under <em>Provider cost</em>.</p>
+        <% if (msg) { %><p class="notice"><%= msg %></p><% } %>
+        <% if (err) { %><p class="error"><%= err %></p><% } %>
+
+        <div class="card">
+          <div class="stat-row">
+            <div class="stat">
+              <div class="stat-label">Overdue to providers</div>
+              <div class="stat-value"><%= money(totals.overdue) %> <%= currency %></div>
+            </div>
+            <div class="stat">
+              <div class="stat-label">Due in the next 30 days</div>
+              <div class="stat-value"><%= money(totals.next30) %> <%= currency %></div>
+            </div>
+            <div class="stat">
+              <div class="stat-label">Running costs a month</div>
+              <div class="stat-value"><%= money(totals.monthlyCost) %> <%= currency %></div>
+            </div>
+            <div class="stat">
+              <div class="stat-label">Your margin a month</div>
+              <div class="stat-value"><%= money(totals.monthlyMargin) %> <%= currency %></div>
+            </div>
+          </div>
+        </div>
+
+        <div class="card">
+          <h2>Bills to pay, soonest first</h2>
+          <% if (bills.length === 0) { %>
+            <p class="empty-state">No provider costs set yet. Open a subscription and fill in <em>Provider cost</em>.</p>
+          <% } else { %>
+            <div class="table-wrap">
+              <table>
+                <thead><tr><th>Due</th><th>Provider</th><th>For</th><th>You pay</th><th>Client paid you?</th><th></th></tr></thead>
+                <tbody>
+                  <% bills.forEach(b => { %>
+                    <tr>
+                      <td>
+                        <strong><%= b.due %></strong>
+                        <div class="muted" style="font-size:0.8rem"><%= b.state === 'overdue' ? `${-b.days} day${b.days === -1 ? '' : 's'} overdue` : b.days === 0 ? 'today' : `in ${b.days} day${b.days === 1 ? '' : 's'}` %></div>
+                      </td>
+                      <td><%= b.sub.provider_name || 'Provider' %></td>
+                      <td><a href="/admin/subscriptions/<%= b.sub.id %>"><%= b.sub.plan_name %></a><div class="muted" style="font-size:0.8rem"><%= b.sub.client_name %><%= b.sub.project_name ? ' / ' + b.sub.project_name : '' %></div></td>
+                      <td><%= money(b.cost) %> <%= b.sub.currency %><div class="muted" style="font-size:0.8rem">client pays <%= money(b.sub.amount) %>, you keep <%= money(b.margin) %></div></td>
+                      <td>
+                        <% if (b.covered) { %>
+                          <span class="badge badge-paid">Yes</span>
+                        <% } else { %>
+                          <span class="badge badge-pending">Not yet</span>
+                          <div class="muted" style="font-size:0.8rem">you would pay this from your own pocket</div>
+                        <% } %>
+                      </td>
+                      <td>
+                        <details class="edit-project">
+                          <summary>Mark paid</summary>
+                          <div class="edit-form">
+                            <form method="POST" action="/admin/running-costs/<%= b.sub.id %>/paid">
+                              <label>Amount paid (<%= b.sub.currency %>)
+                                <input type="number" name="amount" min="0.01" step="0.01" value="<%= (b.cost / 100).toFixed(2) %>" required>
+                              </label>
+                              <label>Note (optional)
+                                <input type="text" name="note" placeholder="e.g. card ending 4242, receipt #123">
+                              </label>
+                              <button type="submit" class="btn-success btn-sm">Paid</button>
+                            </form>
+                          </div>
+                        </details>
+                      </td>
+                    </tr>
+                  <% }) %>
+                </tbody>
+              </table>
+            </div>
+          <% } %>
+        </div>
+
+        <div class="card">
+          <h2>Paid to providers</h2>
+          <% if (payments.length === 0) { %>
+            <p class="empty-state">Nothing recorded yet.</p>
+          <% } else { %>
+            <div class="table-wrap">
+              <table>
+                <thead><tr><th>Paid</th><th>Provider</th><th>For</th><th>Amount</th><th>Note</th></tr></thead>
+                <tbody>
+                  <% payments.forEach(p => { %>
+                    <tr>
+                      <td><%= String(p.paid_at).slice(0, 10) %></td>
+                      <td><%= p.provider_name || 'Provider' %></td>
+                      <td><%= p.plan_name %> <span class="muted">(<%= p.client_name %>)</span></td>
+                      <td><%= money(p.amount) %> <%= p.currency %></td>
+                      <td class="muted"><%= p.note || '' %></td>
+                    </tr>
+                  <% }) %>
+                </tbody>
+              </table>
+            </div>
+          <% } %>
+        </div>
+      </div>
+    </main>
+  </div>
+</body>
+</html>

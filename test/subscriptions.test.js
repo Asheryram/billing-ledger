@@ -384,7 +384,7 @@ test('one project lapsing never touches another project of the same client', asy
   assert.deepEqual(fine.subscriptions.map((item) => item.name), ['Inventory plan'], 'it sees only its own subscriptions');
 });
 
-test('every open invoice is shown, one-off ones too, but only subscriptions decide the stage', async () => {
+test('the app is shown its subscriptions\' invoices only, never a one-off fee, and a one-off fee does not stop it', async () => {
   const { clientRecord, project } = await makeProjectWithClient();
   const sub = await subscribe(clientRecord, project, 'App', '2027-03-20T00:00:00.000Z');
   const oneOff = await db.createInvoice({
@@ -402,10 +402,8 @@ test('every open invoice is shown, one-off ones too, but only subscriptions deci
 
   const payload = await licenceFor(project, at('2026-12-01'));
   assert.equal(payload.stage, 'active', 'an unpaid one-off invoice does not stop the app');
-  assert.equal(payload.invoices.length, 1);
-  assert.equal(payload.invoices[0].amount, 20000);
-  assert.equal(payload.invoices[0].subscription, null);
-  assert.equal(payload.invoices[0].payUrl, `${BASE}/pay/${oneOff.id}`);
+  assert.equal(payload.invoices.length, 0, 'a one-off fee is between the developer and the client');
+  assert.ok(oneOff.id);
   assert.equal(payload.subscriptions.length, 1);
   assert.equal(sub.project_id, project.id);
 });

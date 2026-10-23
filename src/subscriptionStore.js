@@ -30,6 +30,10 @@ const EDITABLE = new Set([
   'trial_until',
   'paused_at',
   'pause_until',
+  'provider_name',
+  'provider_cost',
+  'provider_next_due',
+  'client_pays_provider',
 ]);
 
 const LIST_SQL = `

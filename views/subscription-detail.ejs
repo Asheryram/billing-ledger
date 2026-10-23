@@ -157,6 +157,29 @@ LICENSE_PUBLIC_KEY=<%= publicKey %></pre>
             </details>
           <% } %>
 
+          <details class="edit-project">
+            <summary>Provider cost<%= Number(sub.provider_cost) ? ` (${sub.provider_name || 'provider'}: ${money(sub.provider_cost)} ${sub.currency})` : '' %></summary>
+            <div class="edit-form">
+              <p class="muted">What you pay a provider (host, registrar, database) to keep this running. The client's payment for it is mostly passed on; only the difference is your earnings. It never shows to the client or in their app.</p>
+              <form method="POST" action="/admin/subscriptions/<%= sub.id %>/provider">
+                <label>Provider
+                  <input type="text" name="providerName" value="<%= sub.provider_name || '' %>" placeholder="e.g. Render, Vercel, Neon, Namecheap">
+                </label>
+                <label>You pay them each period (<%= sub.currency %>)
+                  <input type="number" name="providerCost" min="0" step="0.01" value="<%= Number(sub.provider_cost) ? (sub.provider_cost / 100).toFixed(2) : '' %>">
+                </label>
+                <label>Their next bill to you
+                  <input type="date" name="providerNextDue" value="<%= sub.provider_next_due ? sub.provider_next_due.slice(0, 10) : '' %>">
+                </label>
+                <label style="display:flex;gap:8px;align-items:center">
+                  <input type="checkbox" name="clientPaysProvider" value="1" style="width:auto" <%= Number(sub.client_pays_provider) ? 'checked' : '' %>>
+                  The client pays the provider directly (not on your Running costs)
+                </label>
+                <button type="submit" class="btn-sm">Save provider cost</button>
+              </form>
+            </div>
+          </details>
+
           <details class="edit-project" <%= charges.length ? 'open' : '' %>>
             <summary>Extra charges on the next renewal<%= charges.length ? ` (${charges.length})` : '' %></summary>
             <div class="edit-form">
