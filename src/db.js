@@ -1188,6 +1188,15 @@ async function setInvoiceShowInApp(id, show) {
   });
 }
 
+// Moves a one-time invoice's due date. A renewal's date comes from its subscription, so
+// this only ever touches a one-time invoice that is still open and already has a date.
+async function setInvoiceDueDate(id, dueDate) {
+  await client.execute({
+    sql: `UPDATE invoices SET due_date = ? WHERE id = ? AND status = 'pending' AND subscription_id IS NULL AND due_date IS NOT NULL`,
+    args: [dueDate, id],
+  });
+}
+
 async function updateInvoice(id, { description, amount }) {
   // The amount entered is what the client pays; on a taxed invoice the tax part is
   // worked out again from it, so the record and the pay page stay right.
@@ -2091,6 +2100,7 @@ module.exports = {
   cancelInvoice,
   updateInvoice,
   setInvoiceShowInApp,
+  setInvoiceDueDate,
   createClientRecord,
   getClient,
   listClients,

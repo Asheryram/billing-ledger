@@ -316,6 +316,8 @@ router.post('/invoices/:id/edit', requireAdmin, async (req, res) => {
   await db.updateInvoice(req.params.id, { description, amount: Math.round(amountNum * 100) });
   // Only the one-time edit form carries this; an unticked box sends nothing, hence the marker.
   if (req.body.showInAppField === '1') await db.setInvoiceShowInApp(req.params.id, req.body.showInApp === '1');
+  const due = req.body.dueDate ? parseDateInput(req.body.dueDate) : null;
+  if (due) await db.setInvoiceDueDate(req.params.id, due.toISOString());
   res.redirect('/admin/invoices');
 });
 

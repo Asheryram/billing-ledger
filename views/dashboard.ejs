@@ -255,6 +255,11 @@
                               <label>Amount (<%= inv.currency %>)
                                 <input type="number" name="amount" min="1" step="0.01" value="<%= (inv.amount / 100).toFixed(2) %>" required>
                               </label>
+                              <% if (!inv.subscription_id && inv.due_date) { %>
+                                <label>Due date
+                                  <input type="date" name="dueDate" value="<%= String(inv.due_date).slice(0, 10) %>">
+                                </label>
+                              <% } %>
                               <% if (!inv.subscription_id && inv.project_id) { %>
                                 <input type="hidden" name="showInAppField" value="1">
                                 <label style="display:flex;gap:8px;align-items:center">
