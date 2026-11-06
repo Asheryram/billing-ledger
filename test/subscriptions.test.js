@@ -426,6 +426,19 @@ test('a one-time invoice marked to show is listed in the app with a pay link, an
   assert.equal((await licenceFor(project, at('2026-12-01'))).invoices.length, 0);
 });
 
+test('a one-time invoice\'s due date can be moved, and a renewal\'s cannot', async () => {
+  const { clientRecord, project } = await makeProjectWithClient();
+  const base = { clientId: clientRecord.id, projectId: project.id, clientName: clientRecord.name, clientEmail: clientRecord.email, currency: 'GHS' };
+  const item = await db.createInvoice({ ...base, description: 'October hosting', amount: 5830, dueDate: '2026-11-12T00:00:00.000Z' });
+  await db.setInvoiceDueDate(item.id, '2026-11-05T00:00:00.000Z');
+  assert.equal((await db.getInvoice(item.id)).due_date, '2026-11-05T00:00:00.000Z');
+
+  const sub = await subscribe(clientRecord, project, 'App', '2027-03-20T00:00:00.000Z');
+  const renewal = await db.createInvoice({ ...base, description: 'Renewal', amount: 100, subscriptionId: sub.id, dueDate: '2027-03-20T00:00:00.000Z' });
+  await db.setInvoiceDueDate(renewal.id, '2026-11-05T00:00:00.000Z');
+  assert.equal((await db.getInvoice(renewal.id)).due_date, '2027-03-20T00:00:00.000Z');
+});
+
 test('a project with nothing to pay for is never limited', async () => {
   const { project } = await makeProjectWithClient();
   const payload = await licenceFor(project, at('2030-01-01'));

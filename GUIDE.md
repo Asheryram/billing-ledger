@@ -137,7 +137,7 @@ is listed in their app with a pay button.
 | **Record part of a payment** | Part payment (amount, how, date received) | Stays open for the rest; receipt sent. More than owed: settled, the extra kept as account credit |
 | **Let it go** | Waive (reason) | Closed, never counted as income. A renewal still moves on by its period |
 | **Cancel it** | Cancel | Only when nothing has been paid on it |
-| **Change it** | Edit (description, amount) | Never below what has been paid; tax worked out again |
+| **Change it** | Edit (description, amount, and the due date of a one-time item) | Never below what has been paid; tax worked out again |
 
 ### On a paid invoice
 
