@@ -73,6 +73,10 @@
                     <input type="checkbox" name="pausesProject" value="1" style="width:auto">
                     If unpaid, it can limit the project's app
                   </label>
+                  <label style="display:flex;gap:8px;align-items:center">
+                    <input type="checkbox" name="showInApp" value="1" style="width:auto">
+                    Show it in the client's app, with a pay button
+                  </label>
                   <label>Grace days after the due date
                     <input type="number" name="graceDays" min="0" max="365" placeholder="project default (7)">
                   </label>
@@ -251,6 +255,13 @@
                               <label>Amount (<%= inv.currency %>)
                                 <input type="number" name="amount" min="1" step="0.01" value="<%= (inv.amount / 100).toFixed(2) %>" required>
                               </label>
+                              <% if (!inv.subscription_id && inv.project_id) { %>
+                                <input type="hidden" name="showInAppField" value="1">
+                                <label style="display:flex;gap:8px;align-items:center">
+                                  <input type="checkbox" name="showInApp" value="1" style="width:auto" <%= Number(inv.show_in_app) === 1 ? 'checked' : '' %>>
+                                  Show it in the client's app, with a pay button
+                                </label>
+                              <% } %>
                               <button type="submit" class="btn-sm">Save changes</button>
                             </form>
                           </div>

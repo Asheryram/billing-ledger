@@ -32,7 +32,7 @@ const INVOICE_PREFIX = process.env.INVOICE_PREFIX || 'SAGEINV';
 // A database already at this version skips migrate() entirely, which matters on a
 // serverless host: each cold start used to run every statement below, one network round
 // trip each, and took long enough that client apps gave up waiting for their licence.
-const SCHEMA_VERSION = '2026-10-23.4';
+const SCHEMA_VERSION = '2026-11-06.1';
 
 async function init() {
   // A local file is shared with scripts and the daily job: wait a moment for a lock
@@ -336,6 +336,9 @@ async function migrate() {
     'ALTER TABLE invoices ADD COLUMN tax_name TEXT',
     'ALTER TABLE invoices ADD COLUMN tax_percent REAL',
     'ALTER TABLE invoices ADD COLUMN tax_amount INTEGER NOT NULL DEFAULT 0',
+    // A one-time invoice the client's app may list with a pay button. Off by default:
+    // most one-time items are the developer's own fees and stay out of the app.
+    'ALTER TABLE invoices ADD COLUMN show_in_app INTEGER NOT NULL DEFAULT 0',
     // A free trial, and a pause with an end date (time paid for is kept for afterwards).
     'ALTER TABLE subscriptions ADD COLUMN trial_until TEXT',
     'ALTER TABLE subscriptions ADD COLUMN paused_at TEXT',
@@ -710,6 +713,7 @@ async function createInvoice({
   description,
   amount,
   currency,
+  showInApp,
   subscriptionId,
   periodStart,
   periodEnd,
@@ -735,8 +739,8 @@ async function createInvoice({
         sql: `INSERT INTO invoices
                 (id, invoice_number, client_id, project_id, client_name, client_email, description, amount, currency,
                  status, created_at, subscription_id, period_start, period_end, due_date,
-                 pauses_project, grace_days, suspend_after_days, period_months, tax_name, tax_percent, tax_amount)
-              VALUES (?, ? || printf('%04d', (SELECT COUNT(*) + 1 FROM invoices)), ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+                 pauses_project, grace_days, suspend_after_days, period_months, tax_name, tax_percent, tax_amount, show_in_app)
+              VALUES (?, ? || printf('%04d', (SELECT COUNT(*) + 1 FROM invoices)), ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         args: [
           id,
           `${INVOICE_PREFIX}-`,
@@ -759,6 +763,7 @@ async function createInvoice({
           tax.name,
           tax.percent,
           tax.amount,
+          showInApp ? 1 : 0,
         ],
       });
       return getInvoice(id);
@@ -1174,6 +1179,15 @@ async function cancelInvoice(id) {
 
 // Only while pending — once paid or canceled, the invoice is a record of
 // what actually happened (or was sent to the client), not a draft.
+// Whether the client's app lists this one-time invoice. Renewals always show, so this
+// only ever touches a one-time invoice that is still open.
+async function setInvoiceShowInApp(id, show) {
+  await client.execute({
+    sql: `UPDATE invoices SET show_in_app = ? WHERE id = ? AND status = 'pending' AND subscription_id IS NULL`,
+    args: [show ? 1 : 0, id],
+  });
+}
+
 async function updateInvoice(id, { description, amount }) {
   // The amount entered is what the client pays; on a taxed invoice the tax part is
   // worked out again from it, so the record and the pay page stay right.
@@ -2076,6 +2090,7 @@ module.exports = {
   releaseInvoiceNotice,
   cancelInvoice,
   updateInvoice,
+  setInvoiceShowInApp,
   createClientRecord,
   getClient,
   listClients,

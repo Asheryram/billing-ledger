@@ -408,6 +408,24 @@ test('the app is shown its subscriptions\' invoices only, never a one-off fee, a
   assert.equal(sub.project_id, project.id);
 });
 
+test('a one-time invoice marked to show is listed in the app with a pay link, and unmarking hides it', async () => {
+  const { clientRecord, project } = await makeProjectWithClient();
+  await subscribe(clientRecord, project, 'App', '2027-03-20T00:00:00.000Z');
+  const base = { clientId: clientRecord.id, projectId: project.id, clientName: clientRecord.name, clientEmail: clientRecord.email, currency: 'GHS' };
+  const shown = await db.createInvoice({ ...base, description: 'October hosting', amount: 5830, showInApp: true });
+  await db.createInvoice({ ...base, description: 'Build fee', amount: 90000 });
+
+  const payload = await licenceFor(project, at('2026-12-01'));
+  assert.deepEqual(payload.invoices.map((i) => i.description), ['October hosting'], 'only the marked one, never the build fee');
+  assert.equal(payload.invoices[0].oneTime, true);
+  assert.equal(payload.invoices[0].pausesProject, false);
+  assert.match(payload.invoices[0].payUrl, new RegExp(`/pay/${shown.id}$`));
+  assert.equal(payload.stage, 'active', 'showing it does not make it able to stop the app');
+
+  await db.setInvoiceShowInApp(shown.id, false);
+  assert.equal((await licenceFor(project, at('2026-12-01'))).invoices.length, 0);
+});
+
 test('a project with nothing to pay for is never limited', async () => {
   const { project } = await makeProjectWithClient();
   const payload = await licenceFor(project, at('2030-01-01'));

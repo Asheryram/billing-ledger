@@ -242,6 +242,7 @@ router.post('/invoices', requireAdmin, async (req, res) => {
       currency,
       dueDate: dueAt ? dueAt.toISOString() : null,
       pausesProject: blocks,
+      showInApp: Boolean(projectId) && req.body.showInApp === '1',
       graceDays: due ? grace : null,
       suspendAfterDays: due ? Math.max(grace, days(suspendAfterDays, projectRow?.default_suspend_after_days ?? 30)) : null,
     });
@@ -313,6 +314,8 @@ router.post('/invoices/:id/edit', requireAdmin, async (req, res) => {
   if (!amountNum || amountNum <= 0) return res.redirect('/admin/invoices');
 
   await db.updateInvoice(req.params.id, { description, amount: Math.round(amountNum * 100) });
+  // Only the one-time edit form carries this; an unticked box sends nothing, hence the marker.
+  if (req.body.showInAppField === '1') await db.setInvoiceShowInApp(req.params.id, req.body.showInApp === '1');
   res.redirect('/admin/invoices');
 });
 
