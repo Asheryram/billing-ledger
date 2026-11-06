@@ -214,9 +214,10 @@ function buildProjectLicensePayload(project, aggregate, { clientName, now, ttlHo
 
   // What the app shows is about the app: its subscriptions and their renewal invoices. A
   // one-time item (the developer's own project fees) is between the developer and the client,
-  // seen in the client's billing account, never inside the app. If one is holding the app
-  // back, the app only says that a payment is overdue and where to look.
-  const appInvoices = invoices.filter((invoice) => invoice.subscription_id);
+  // seen in the client's billing account, not inside the app, unless it was marked to show
+  // there. If a hidden one is holding the app back, the app only says that a payment is
+  // overdue and where to look.
+  const appInvoices = invoices.filter((invoice) => invoice.subscription_id || Number(invoice.show_in_app) === 1);
   const portal = base ? `${base.replace(/\/$/, '')}/portal` : null;
   const blockedByProjectFee = Boolean(worst && worst.sub.billing_interval === 'once' && !aggregate.exempt && worst.info.stage !== 'active');
 

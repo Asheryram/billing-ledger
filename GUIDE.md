@@ -123,8 +123,9 @@ optional timings (blank uses the project's), and Create subscription.
 - Keep **Email it to the client now** ticked to send it with the pay link.
 - Any account credit the client has pays it first.
 
-One-time items (your project fees) are only seen by the client in their billing login, never
-inside their app.
+One-time items (your project fees) are only seen by the client in their billing login, unless you
+tick **Show it in the client's app** on the invoice (also under Edit while it is unpaid). Then it
+is listed in their app with a pay button.
 
 ### On an unpaid invoice (Invoices → the row)
 
@@ -235,8 +236,9 @@ sign in too):
 
 From an **invoice email**: open the pay link, pay by card or mobile money, view or print it.
 
-**Inside their app**: its own subscriptions, renewal invoices with a pay button, the stage, and a
-check-again button. Never your project fees, provider costs or margins.
+**Inside their app**: its own subscriptions, renewal invoices and any one-time invoice marked to
+show there, each with a pay button, the stage, and a check-again button. Never your other project
+fees, provider costs or margins.
 
 ---
 
