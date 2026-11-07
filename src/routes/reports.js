@@ -243,6 +243,7 @@ router.get('/running-costs', requireAdmin, async (req, res) => {
       bills,
       totals,
       payments: await db.listProviderPayments(50),
+      passOn: await db.listPassOnWaiting(),
       msg: typeof req.query.msg === 'string' ? req.query.msg.slice(0, 200) : '',
       err: typeof req.query.err === 'string' ? req.query.err.slice(0, 200) : '',
     })
@@ -254,6 +255,14 @@ router.post('/running-costs/:subId/paid', requireAdmin, async (req, res) => {
   if (!sub) return res.redirect('/admin/running-costs');
   const result = await runningCosts.payProvider(sub, { amount: Math.round(parseFloat(req.body.amount) * 100), note: (req.body.note || '').trim() });
   const query = result.ok ? `msg=${encodeURIComponent(`Recorded. Next ${sub.provider_name || 'provider'} bill: ${isoDate(result.nextDue)}.`)}` : `err=${encodeURIComponent(result.reason)}`;
+  res.redirect(`/admin/running-costs?${query}`);
+});
+
+// Ticks off a one-time invoice's provider: paid, with what it cost when known.
+router.post('/running-costs/invoice/:id/passed-on', requireAdmin, async (req, res) => {
+  const cents = Math.round(parseFloat(req.body.amount) * 100);
+  const done = await db.markPassedOn(req.params.id, { amount: Number.isFinite(cents) && cents > 0 ? cents : 0, note: (req.body.note || '').trim() });
+  const query = done ? `msg=${encodeURIComponent('Ticked off: the provider is paid.')}` : `err=${encodeURIComponent('That was already ticked off. Reload the page.')}`;
   res.redirect(`/admin/running-costs?${query}`);
 });
 

@@ -485,6 +485,37 @@ test('the fee on a combined charge is shared out to the pesewa', () => {
   assert.deepEqual(shareFees(0, [1, 2]), [0, 0]);
 });
 
+test('a paid one-time invoice marked pass-on tells the owner to pay the provider and waits to be ticked off', async () => {
+  const { clientRecord, project } = await makeProjectWithClient();
+  const base = { clientId: clientRecord.id, projectId: project.id, clientName: clientRecord.name, clientEmail: clientRecord.email, currency: 'GHS' };
+  const hosting = await db.createInvoice({ ...base, description: 'October backend', amount: 10494, passOn: true });
+  const fee = await db.createInvoice({ ...base, description: 'Build fee', amount: 90000 });
+
+  const mail = mailbox();
+  await service.recordPayment(hosting, 'MANUAL-1', { base: BASE, via: 'manual', deps: mail.deps });
+  await service.recordPayment(fee, 'MANUAL-2', { base: BASE, via: 'manual', deps: mail.deps });
+  const reminders = mail.sent.filter((m) => /now pay the provider/.test(m.subject));
+  assert.equal(reminders.length, 1, 'only the pass-on invoice, never the build fee');
+  assert.match(reminders[0].text, /October backend/);
+
+  assert.deepEqual((await db.listPassOnWaiting()).map((i) => i.id).filter((id) => id === hosting.id), [hosting.id]);
+  assert.equal(await db.markPassedOn(hosting.id, { amount: 9000, note: 'Render' }), true);
+  assert.equal(await db.markPassedOn(hosting.id, { amount: 9000 }), false, 'once only');
+  assert.ok(!(await db.listPassOnWaiting()).some((i) => i.id === hosting.id));
+});
+
+test('a paid renewal of a subscription with a provider cost tells the owner which provider to pay', async () => {
+  const { clientRecord, project } = await makeProjectWithClient();
+  const sub = await subscribe(clientRecord, project, 'Database', '2026-12-05T00:00:00.000Z');
+  await db.setProviderCost(sub.id, { providerName: 'Neon', providerCost: 15000, providerNextDue: null, clientPaysProvider: false });
+  const renewal = await db.createInvoice({ clientId: clientRecord.id, projectId: project.id, clientName: clientRecord.name, clientEmail: clientRecord.email, description: 'Database', amount: 17490, currency: 'GHS', subscriptionId: sub.id });
+  const mail = mailbox();
+  await service.recordPayment(renewal, 'MANUAL-3', { base: BASE, via: 'manual', deps: mail.deps });
+  const reminder = mail.sent.find((m) => /now pay the provider/.test(m.subject));
+  assert.ok(reminder);
+  assert.match(reminder.text, /Pay Neon 150\.00 GHS for Database/);
+});
+
 test('a project with nothing to pay for is never limited', async () => {
   const { project } = await makeProjectWithClient();
   const payload = await licenceFor(project, at('2030-01-01'));

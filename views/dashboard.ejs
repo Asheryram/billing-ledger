@@ -77,6 +77,10 @@
                     <input type="checkbox" name="showInApp" value="1" style="width:auto">
                     Show it in the client's app, with a pay button
                   </label>
+                  <label style="display:flex;gap:8px;align-items:center">
+                    <input type="checkbox" name="passOn" value="1" style="width:auto">
+                    I pay a provider out of this (remind me once the client pays)
+                  </label>
                   <label>Grace days after the due date
                     <input type="number" name="graceDays" min="0" max="365" placeholder="project default (7)">
                   </label>
@@ -265,6 +269,13 @@
                                 <label style="display:flex;gap:8px;align-items:center">
                                   <input type="checkbox" name="showInApp" value="1" style="width:auto" <%= Number(inv.show_in_app) === 1 ? 'checked' : '' %>>
                                   Show it in the client's app, with a pay button
+                                </label>
+                              <% } %>
+                              <% if (!inv.subscription_id) { %>
+                                <input type="hidden" name="passOnField" value="1">
+                                <label style="display:flex;gap:8px;align-items:center">
+                                  <input type="checkbox" name="passOn" value="1" style="width:auto" <%= Number(inv.pass_on) === 1 ? 'checked' : '' %>>
+                                  I pay a provider out of this (remind me once the client pays)
                                 </label>
                               <% } %>
                               <button type="submit" class="btn-sm">Save changes</button>
