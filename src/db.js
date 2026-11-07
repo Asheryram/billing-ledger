@@ -834,6 +834,12 @@ async function setLastReference(id, reference) {
   await client.execute({ sql: 'UPDATE invoices SET last_reference = ? WHERE id = ?', args: [reference, id] });
 }
 
+// Every invoice a charge was started for: one, or several paid together (see bundle.js).
+async function findAllByReference(reference) {
+  const result = await client.execute({ sql: 'SELECT * FROM invoices WHERE last_reference = ?', args: [reference] });
+  return result.rows;
+}
+
 async function findByReference(reference) {
   const result = await client.execute({ sql: 'SELECT * FROM invoices WHERE last_reference = ?', args: [reference] });
   return result.rows[0];
@@ -2043,6 +2049,7 @@ module.exports = {
   getInvoiceStats,
   setLastReference,
   findByReference,
+  findAllByReference,
   markPaid,
   markPaidManually,
   updateProjectBilling,

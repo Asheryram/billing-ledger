@@ -439,6 +439,52 @@ test('a one-time invoice\'s due date can be moved, and a renewal\'s cannot', asy
   assert.equal((await db.getInvoice(renewal.id)).due_date, '2027-03-20T00:00:00.000Z');
 });
 
+test('two or more invoices waiting give the app one link to pay them all, one invoice does not', async () => {
+  const { clientRecord, project } = await makeProjectWithClient();
+  await subscribe(clientRecord, project, 'App', '2027-03-20T00:00:00.000Z');
+  const base = { clientId: clientRecord.id, projectId: project.id, clientName: clientRecord.name, clientEmail: clientRecord.email, currency: 'GHS', showInApp: true };
+  const a = await db.createInvoice({ ...base, description: 'October backend', amount: 10494 });
+  assert.equal((await licenceFor(project, at('2026-12-01'))).payAllUrl, null);
+  const b = await db.createInvoice({ ...base, description: 'October frontend', amount: 5830 });
+  assert.equal((await licenceFor(project, at('2026-12-01'))).payAllUrl, `${BASE}/pay/bundle?ids=${a.id},${b.id}`);
+});
+
+test('one charge for several invoices records each of them once, and a wrong amount records none', async () => {
+  const bundle = require('../src/bundle');
+  const { clientRecord, project } = await makeProjectWithClient();
+  const base = { clientId: clientRecord.id, projectId: project.id, clientName: clientRecord.name, clientEmail: clientRecord.email, currency: 'GHS' };
+  const a = await db.createInvoice({ ...base, description: 'Backend', amount: 10494 });
+  const b = await db.createInvoice({ ...base, description: 'Frontend', amount: 5830 });
+
+  const wrong = 'BUNDLE-wrong01';
+  for (const invoice of [a, b]) await db.setLastReference(invoice.id, wrong);
+  const off = await bundle.settleBundle(wrong, { status: 'success', amount: 10000, currency: 'GHS', metadata: { invoice_ids: [a.id, b.id] } }, { base: BASE, recordPayment: service.recordPayment });
+  assert.equal(off.mismatch, true);
+  assert.equal((await db.getInvoice(a.id)).status, 'pending', 'never guesses');
+
+  const ref = 'BUNDLE-right01';
+  for (const invoice of [a, b]) await db.setLastReference(invoice.id, ref);
+  const data = { status: 'success', amount: 16324, currency: 'GHS', fees: 245, paid_at: '2026-11-07T10:00:00.000Z', metadata: { invoice_ids: [a.id, b.id] } };
+  const first = await bundle.settleBundle(ref, data, { base: BASE, recordPayment: service.recordPayment });
+  assert.equal(first.settled, true);
+  for (const id of [a.id, b.id]) {
+    const paid = await db.getInvoice(id);
+    assert.equal(paid.status, 'paid');
+    assert.equal(paid.paystack_reference, ref);
+  }
+  // The webhook and the browser both arrive: the second changes nothing and is not a mismatch.
+  const again = await bundle.settleBundle(ref, data, { base: BASE, recordPayment: service.recordPayment });
+  assert.equal(again.settled, true);
+  assert.notEqual(again.mismatch, true);
+});
+
+test('the fee on a combined charge is shared out to the pesewa', () => {
+  const { shareFees } = require('../src/bundle');
+  const shares = shareFees(245, [10494, 5830]);
+  assert.equal(shares.reduce((sum, n) => sum + n, 0), 245);
+  assert.deepEqual(shareFees(0, [1, 2]), [0, 0]);
+});
+
 test('a project with nothing to pay for is never limited', async () => {
   const { project } = await makeProjectWithClient();
   const payload = await licenceFor(project, at('2030-01-01'));

@@ -5,6 +5,7 @@ const paystack = require('../paystack');
 const { sendAdminEmail } = require('../mailer');
 const { baseUrl } = require('../baseUrl');
 const { recordPayment } = require('../subscriptions');
+const bundle = require('../bundle');
 
 // Mounted before the global body parsers in server.js so req.body here is
 // the raw Buffer Paystack's signature is computed over — parsing it as JSON
@@ -36,6 +37,12 @@ router.post('/paystack', express.raw({ type: '*/*' }), async (req, res) => {
     // What was asked for: if the customer chose to bear Paystack's fee, the charge is higher.
     const amount = event.data.requested_amount ?? event.data.amount;
     if (status !== 'success') return res.sendStatus(200);
+
+    // One charge for several invoices: each is recorded on its own, see bundle.js.
+    if (bundle.isBundleReference(reference) || (metadata && Array.isArray(metadata.invoice_ids))) {
+      await bundle.settleBundle(reference, event.data, { base: baseUrl(req), via: 'paystack', recordPayment });
+      return res.sendStatus(200);
+    }
 
     // The reference changes every time a client opens the pay page, so a client
     // who paid the first attempt after starting a second would not match it.

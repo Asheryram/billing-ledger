@@ -656,7 +656,21 @@ async function runDaily({ now = new Date(), base, dryRun = false, scheduled = fa
     // 1. A client may have paid at Paystack while our webhook never arrived.
     //    Ask Paystack, so nobody stays blocked over a lost message.
     const since = addDays(now, -30).toISOString();
+    const bundlesChecked = new Set();
     for (const invoice of await store.listPendingForReconcile({ sinceIso: since })) {
+      // Paid together with others: settle the whole charge once, see bundle.js.
+      if (require('./bundle').isBundleReference(invoice.last_reference)) {
+        if (bundlesChecked.has(invoice.last_reference)) continue;
+        bundlesChecked.add(invoice.last_reference);
+        try {
+          const data = await d.verifyTransaction(invoice.last_reference);
+          const result = await require('./bundle').settleBundle(invoice.last_reference, data, { base, via: 'reconcile', recordPayment });
+          if (result.settled) summary.reconciled.push(invoice.last_reference);
+        } catch (err) {
+          if (!/not found/i.test(err.message)) summary.errors.push(`verify ${invoice.last_reference}: ${err.message}`);
+        }
+        continue;
+      }
       try {
         const data = await d.verifyTransaction(invoice.last_reference);
         const asked = data.requested_amount ?? data.amount;

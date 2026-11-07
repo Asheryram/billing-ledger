@@ -155,6 +155,7 @@ Filter the list by **Pending, Paid, Canceled, Refunded**, or search by client, n
 | How the client pays | What you do |
 |---|---|
 | **Pay link** (card or mobile money through Paystack) | Nothing. It is recorded, the receipt is sent, the app updates. Paystack's fee is booked as an expense |
+| **Pay all** (several invoices in one Paystack payment, from the app or `/pay/bundle?ids=…`) | Nothing. Each invoice is recorded and gets its own receipt; Paystack's fee is shared across them |
 | **Bank transfer, cash, mobile money sent directly** | Mark as paid or Part payment, with the date it arrived |
 | **Paid too much** | Recorded as usual; the extra becomes account credit |
 | **The webhook was missed** | Nothing. The daily job asks Paystack and records it |

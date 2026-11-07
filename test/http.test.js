@@ -365,3 +365,31 @@ test('running the job by hand from the admin screen shows a summary', async () =
   const refused = await request('POST', '/admin/subscriptions/run', { body: { asOf: '2027-06-01' } });
   assert.equal(refused.status, 302, 'a real run for an invented date is refused');
 });
+
+test('the pay-all page lists the invoices and their total, and a bundle webhook records each one', async () => {
+  const who = await db.createClientRecord({ name: 'Bundle Payer', email: 'bundle@example.com' });
+  const base = { clientId: who.id, clientName: who.name, clientEmail: who.email, currency: 'GHS' };
+  const a = await db.createInvoice({ ...base, description: 'Backend hosting', amount: 10494 });
+  const b = await db.createInvoice({ ...base, description: 'Frontend hosting', amount: 5830 });
+
+  const page = await request('GET', `/pay/bundle?ids=${a.id},${b.id}`);
+  assert.equal(page.status, 200);
+  const html = await page.text();
+  assert.match(html, /Backend hosting/);
+  assert.match(html, /Frontend hosting/);
+  assert.match(html, /163\.24 GHS/);
+  assert.match(html, /Pay all 2 at once/);
+
+  const reference = 'BUNDLE-http0001';
+  for (const invoice of [a, b]) await db.setLastReference(invoice.id, reference);
+  const { raw, headers } = signedWebhook({
+    event: 'charge.success',
+    data: { reference, status: 'success', amount: 16324, currency: 'GHS', paid_at: new Date().toISOString(), metadata: { invoice_ids: [a.id, b.id] } },
+  });
+  assert.equal((await request('POST', '/webhook/paystack', { raw, headers })).status, 200);
+  assert.equal((await db.getInvoice(a.id)).status, 'paid');
+  assert.equal((await db.getInvoice(b.id)).status, 'paid');
+
+  const after = await (await request('GET', `/pay/bundle?ids=${a.id},${b.id}`)).text();
+  assert.match(after, /All paid|nothing left to pay/);
+});

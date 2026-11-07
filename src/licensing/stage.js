@@ -269,6 +269,9 @@ function buildProjectLicensePayload(project, aggregate, { clientName, now, ttlHo
     : appInvoices.find((invoice) => worst && invoice.subscription_id === worst.sub.id) || appInvoices[0];
   const root = base ? base.replace(/\/$/, '') : null;
   const payUrl = first && root ? `${root}/pay/${first.id}` : portal;
+  // Two or more waiting in one currency: one link pays them all (see bundle.js).
+  const sameCurrency = appInvoices.length > 1 && appInvoices.every((invoice) => invoice.currency === appInvoices[0].currency);
+  const payAllUrl = sameCurrency && root ? `${root}/pay/bundle?ids=${appInvoices.map((invoice) => invoice.id).join(',')}` : null;
 
   return {
     v: 1,
@@ -297,6 +300,7 @@ function buildProjectLicensePayload(project, aggregate, { clientName, now, ttlHo
     // What the app shows the public while paused, in the client's own words (may be empty).
     publicNotice: project.public_notice || '',
     payUrl,
+    payAllUrl,
     issuedAt: issuedAt.toISOString(),
     expiresAt: new Date(issuedAt.getTime() + ttlHours * 3600000).toISOString(),
   };
