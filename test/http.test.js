@@ -393,3 +393,42 @@ test('the pay-all page lists the invoices and their total, and a bundle webhook 
   const after = await (await request('GET', `/pay/bundle?ids=${a.id},${b.id}`)).text();
   assert.match(after, /All paid|nothing left to pay/);
 });
+
+test('the home lists what to do, an invoice has its own page, and its actions come back to it', async () => {
+  await request('POST', '/admin/login', { body: { password: 'correct horse battery' } });
+  const who = await db.createClientRecord({ name: 'Todo Client', email: 'todo@example.com' });
+  const late = await db.createInvoice({
+    clientId: who.id, clientName: who.name, clientEmail: who.email, currency: 'GHS',
+    description: 'October hosting', amount: 10494, dueDate: '2026-11-05T00:00:00.000Z',
+  });
+
+  const home = await request('GET', '/admin');
+  assert.equal(home.status, 200);
+  const homeHtml = await home.text();
+  assert.match(homeHtml, /To do/);
+  assert.match(homeHtml, new RegExp(`${late.invoice_number} is overdue`));
+
+  const page = await request('GET', `/admin/invoices/${late.id}`);
+  assert.equal(page.status, 200);
+  const html = await page.text();
+  assert.match(html, /October hosting/);
+  assert.match(html, /Overdue/);
+  assert.match(html, /Record payment/);
+
+  const paid = await request('POST', `/admin/invoices/${late.id}/part-payment`, {
+    body: { amount: '50.00', note: 'Momo direct', returnTo: `/admin/invoices/${late.id}` },
+  });
+  assert.equal(paid.status, 302);
+  assert.equal(paid.headers.get('location'), `/admin/invoices/${late.id}`);
+  assert.match(await (await request('GET', `/admin/invoices/${late.id}`)).text(), /Part payment|still owed/);
+
+  // A returnTo that is not an invoice page of this app is ignored.
+  const sneaky = await request('POST', `/admin/invoices/${late.id}/edit`, {
+    body: { description: 'October hosting', amount: '104.94', returnTo: 'https://evil.example/x' },
+  });
+  assert.equal(sneaky.headers.get('location'), '/admin/invoices');
+
+  const costs = await request('GET', '/admin/running-costs?month=2026-11');
+  assert.equal(costs.status, 200);
+  assert.match(await costs.text(), /Money in and out, November 2026/);
+});

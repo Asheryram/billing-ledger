@@ -226,6 +226,12 @@ router.get('/export/:kind.csv', requireAdmin, async (req, res) => {
 
 router.get('/running-costs', requireAdmin, async (req, res) => {
   const now = new Date();
+  // Which month the per-project money shows: ?month=YYYY-MM, this month by default.
+  const asked = typeof req.query.month === 'string' && /^\d{4}-\d{2}$/.test(req.query.month) ? req.query.month : null;
+  const monthStart = asked ? new Date(`${asked}-01T00:00:00.000Z`) : new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1));
+  const nextMonth = new Date(Date.UTC(monthStart.getUTCFullYear(), monthStart.getUTCMonth() + 1, 1));
+  const prevMonth = new Date(Date.UTC(monthStart.getUTCFullYear(), monthStart.getUTCMonth() - 1, 1));
+  const monthKey = (d) => d.toISOString().slice(0, 7);
   const bills = await runningCosts.providerBills(now);
   const totals = { overdue: 0, next30: 0, monthlyCost: 0, monthlyMargin: 0 };
   for (const bill of bills) {
@@ -244,6 +250,12 @@ router.get('/running-costs', requireAdmin, async (req, res) => {
       totals,
       payments: await db.listProviderPayments(50),
       passOn: await db.listPassOnWaiting(),
+      byProject: await db.projectMoneyForMonth(monthStart.toISOString(), nextMonth.toISOString()),
+      month: {
+        label: monthStart.toLocaleString('en-GB', { month: 'long', year: 'numeric', timeZone: 'UTC' }),
+        prev: monthKey(prevMonth),
+        next: nextMonth.getTime() <= now.getTime() ? monthKey(nextMonth) : null,
+      },
       msg: typeof req.query.msg === 'string' ? req.query.msg.slice(0, 200) : '',
       err: typeof req.query.err === 'string' ? req.query.err.slice(0, 200) : '',
     })

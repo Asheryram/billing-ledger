@@ -54,6 +54,23 @@
     <a href="/admin/account" class="<%= active === 'account' ? 'active' : '' %>">Account and sign-in<% if (typeof adminActor !== 'undefined' && adminActor !== 'owner') { %> (<%= adminActor %>)<% } %></a>
   </nav>
 
+  <script>
+    // On a phone, tables show as cards (see style.css). Each cell is labelled with its
+    // column's heading here, so no page has to repeat its headings cell by cell.
+    document.addEventListener('DOMContentLoaded', function () {
+      document.querySelectorAll('.table-wrap table').forEach(function (table) {
+        var headings = Array.prototype.map.call(table.querySelectorAll('thead th'), function (th) { return th.textContent.trim(); });
+        table.querySelectorAll('tbody tr').forEach(function (tr) {
+          var column = 0;
+          Array.prototype.forEach.call(tr.children, function (cell) {
+            if (!cell.hasAttribute('data-label') && headings[column] && cell.colSpan < headings.length) cell.setAttribute('data-label', headings[column]);
+            column += cell.colSpan || 1;
+          });
+        });
+      });
+    });
+  </script>
+
   <form method="POST" action="/admin/logout" class="sidebar-logout">
     <button type="submit">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/></svg>

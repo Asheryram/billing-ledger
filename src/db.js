@@ -32,7 +32,7 @@ const INVOICE_PREFIX = process.env.INVOICE_PREFIX || 'SAGEINV';
 // A database already at this version skips migrate() entirely, which matters on a
 // serverless host: each cold start used to run every statement below, one network round
 // trip each, and took long enough that client apps gave up waiting for their licence.
-const SCHEMA_VERSION = '2026-11-07.1';
+const SCHEMA_VERSION = '2026-11-08.1';
 
 async function init() {
   // A local file is shared with scripts and the daily job: wait a moment for a lock
@@ -344,6 +344,8 @@ async function migrate() {
     'ALTER TABLE invoices ADD COLUMN pass_on INTEGER NOT NULL DEFAULT 0',
     'ALTER TABLE invoices ADD COLUMN passed_on_at TEXT',
     'ALTER TABLE invoices ADD COLUMN passed_on_note TEXT',
+    // What was paid to the provider, so a month's money in and out adds up per project.
+    'ALTER TABLE invoices ADD COLUMN passed_on_amount INTEGER',
     // A free trial, and a pause with an end date (time paid for is kept for afterwards).
     'ALTER TABLE subscriptions ADD COLUMN trial_until TEXT',
     'ALTER TABLE subscriptions ADD COLUMN paused_at TEXT',
@@ -1224,8 +1226,8 @@ async function markPassedOn(id, { amount, note, paidAt = new Date() } = {}) {
   if (!invoice) return false;
   const when = new Date(paidAt).toISOString();
   const done = await client.execute({
-    sql: "UPDATE invoices SET passed_on_at = ?, passed_on_note = ? WHERE id = ? AND pass_on = 1 AND passed_on_at IS NULL AND status = 'paid'",
-    args: [when, note || null, id],
+    sql: "UPDATE invoices SET passed_on_at = ?, passed_on_note = ?, passed_on_amount = ? WHERE id = ? AND pass_on = 1 AND passed_on_at IS NULL AND status = 'paid'",
+    args: [when, note || null, amount > 0 ? amount : null, id],
   });
   if (done.rowsAffected === 0) return false;
   if (amount > 0) {
@@ -1239,6 +1241,33 @@ async function markPassedOn(id, { amount, note, paidAt = new Date() } = {}) {
     });
   }
   return true;
+}
+
+// Money in and out for each project over one month: what its client paid (real
+// money only; account credit was counted when it first came in), what was paid to its
+// providers, by subscription or ticked off on a one-time invoice.
+async function projectMoneyForMonth(fromIso, toIso) {
+  const result = await client.execute({
+    sql: `SELECT p.id, p.name, c.id AS client_id, c.name AS client_name,
+            (SELECT COALESCE(SUM(ip.amount), 0) FROM invoice_payments ip JOIN invoices i ON i.id = ip.invoice_id
+               WHERE i.project_id = p.id AND ip.via != 'credit' AND ip.paid_at >= ? AND ip.paid_at < ?) AS paid_in,
+            (SELECT COALESCE(SUM(pp.amount), 0) FROM provider_payments pp JOIN subscriptions s ON s.id = pp.subscription_id
+               WHERE s.project_id = p.id AND pp.paid_at >= ? AND pp.paid_at < ?) AS to_providers,
+            (SELECT COALESCE(SUM(i.passed_on_amount), 0) FROM invoices i
+               WHERE i.project_id = p.id AND i.passed_on_at >= ? AND i.passed_on_at < ?) AS passed_on,
+            (SELECT COUNT(*) FROM invoices i
+               WHERE i.project_id = p.id AND i.pass_on = 1 AND i.status = 'paid' AND i.passed_on_at IS NULL) AS waiting
+          FROM projects p JOIN clients c ON c.id = p.client_id
+          ORDER BY c.name, p.name`,
+    args: [fromIso, toIso, fromIso, toIso, fromIso, toIso],
+  });
+  return result.rows
+    .map((row) => {
+      const paidIn = Number(row.paid_in) || 0;
+      const paidOut = (Number(row.to_providers) || 0) + (Number(row.passed_on) || 0);
+      return { ...row, paidIn, paidOut, kept: paidIn - paidOut, waiting: Number(row.waiting) || 0 };
+    })
+    .filter((row) => row.paidIn > 0 || row.paidOut > 0 || row.waiting > 0);
 }
 
 // Moves a one-time invoice's due date. A renewal's date comes from its subscription, so
@@ -2157,6 +2186,7 @@ module.exports = {
   setInvoicePassOn,
   listPassOnWaiting,
   markPassedOn,
+  projectMoneyForMonth,
   setInvoiceDueDate,
   createClientRecord,
   getClient,
