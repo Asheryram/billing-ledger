@@ -12,7 +12,31 @@
     <main class="app-main">
       <div class="container">
         <h1>Overview</h1>
-        <p class="subtitle">Where things stand across both dashboards.</p>
+        <p class="subtitle">What needs doing first, then where things stand.</p>
+
+        <div class="card todo-card">
+          <h2>To do</h2>
+          <% if (todo === null) { %>
+            <p class="muted">The list could not be built just now. Reload in a moment.</p>
+          <% } else if (todo.length === 0) { %>
+            <p class="todo-clear">Nothing needs you right now.</p>
+          <% } else { %>
+            <ul class="todo-list">
+              <% todo.forEach(item => { %>
+                <li class="todo-item todo-<%= item.urgency %>">
+                  <div class="todo-main">
+                    <div class="todo-title"><%= item.title %></div>
+                    <div class="todo-detail"><%= item.detail %></div>
+                  </div>
+                  <div class="todo-side">
+                    <% if (item.amount != null) { %><span class="todo-amount"><%= money(item.amount) %> <%= item.currency || currency %></span><% } %>
+                    <a href="<%= item.link %>" class="btn btn-sm <%= item.urgency === 1 ? '' : 'btn-secondary' %>"><%= item.action %></a>
+                  </div>
+                </li>
+              <% }) %>
+            </ul>
+          <% } %>
+        </div>
 
         <div class="dashboard-grid">
           <a class="dashboard-card" href="/admin/invoices">

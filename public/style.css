@@ -831,3 +831,58 @@ body::before {
   white-space: pre-wrap;
   word-break: break-all;
 }
+
+/* ── To do ───────────────────────────────────────────────────────── */
+.todo-card h2 { margin-bottom: 10px; }
+.todo-clear { margin: 0; color: var(--success); font-weight: 600; }
+.todo-list { list-style: none; margin: 0; padding: 0; }
+.todo-item {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
+  padding: 12px 0 12px 12px; border-top: 1px solid var(--border); border-left: 3px solid var(--border);
+}
+.todo-item:first-child { border-top: 0; }
+.todo-1 { border-left-color: var(--danger); }
+.todo-2 { border-left-color: var(--pending-text); }
+.todo-main { min-width: 0; flex: 1 1 260px; }
+.todo-title { font-weight: 600; }
+.todo-detail { color: var(--muted); font-size: 0.85rem; margin-top: 2px; }
+.todo-side { display: flex; align-items: center; gap: 10px; }
+.todo-amount { font-weight: 700; white-space: nowrap; }
+
+/* ── One invoice ─────────────────────────────────────────────────── */
+.invoice-head { display: flex; justify-content: space-between; align-items: flex-end; gap: 16px; flex-wrap: wrap; margin-bottom: 18px; }
+.invoice-head-amount { text-align: right; }
+.detail-list { display: grid; grid-template-columns: max-content 1fr; gap: 8px 18px; margin: 0; }
+.detail-list dt { color: var(--muted); font-size: 0.85rem; }
+.detail-list dd { margin: 0; }
+.danger-zone { border-color: var(--danger-bg); }
+.card-head-row { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; margin-bottom: 8px; }
+.month-nav { display: flex; gap: 8px; }
+
+/* ── Phones: tables become labelled cards (labels set in partials/sidebar) ── */
+@media (max-width: 640px) {
+  .table-wrap table, .table-wrap tbody, .table-wrap tr, .table-wrap td { display: block; width: 100%; min-width: 0; }
+  /* Filter tabs scroll within their own row instead of widening the page. */
+  .top-nav { max-width: 100%; overflow-x: auto; flex-wrap: nowrap; }
+  .top-nav a { flex-shrink: 0; }
+  .table-wrap thead { display: none; }
+  .table-wrap tr { padding: 10px 0; border-bottom: 1px solid var(--border); }
+  .table-wrap td {
+    display: flex; justify-content: space-between; align-items: flex-start; gap: 12px;
+    border: 0; padding: 4px 0; text-align: right;
+  }
+  .table-wrap td > * { min-width: 0; }
+  .table-wrap td[data-label]::before {
+    content: attr(data-label); flex-shrink: 0; text-align: left;
+    color: var(--muted); font-size: 0.72rem; font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em;
+  }
+  .table-wrap td:empty { display: none; }
+  .table-wrap .link-row { flex-wrap: wrap; justify-content: flex-end; }
+  .invoice-head-amount { text-align: left; }
+  .detail-list { grid-template-columns: 1fr; gap: 2px; }
+  .detail-list dd { margin-bottom: 8px; }
+  .todo-side { width: 100%; justify-content: space-between; }
+}
+
+/* Side-by-side cards start level: the stacked-card gap is for cards one above the other. */
+.two-col > .card { margin-top: 0; }

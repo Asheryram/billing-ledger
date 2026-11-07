@@ -1,6 +1,7 @@
 const express = require('express');
 const crypto = require('crypto');
 const router = express.Router();
+const { todoList } = require('../todo');
 const db = require('../db');
 const { requireAdmin } = require('../middleware/auth');
 const { baseUrl } = require('../baseUrl');
@@ -155,7 +156,7 @@ router.post('/reset-password', async (req, res) => {
 // The landing page after login: an overview of both dashboards, plus a
 // glance at recent activity, without belonging to either one itself.
 router.get('/', requireAdmin, async (req, res) => {
-  const [invoiceStats, transactionStats, clients, recentInvoices, recentTransactions, trend, subscriptions] = await Promise.all([
+  const [invoiceStats, transactionStats, clients, recentInvoices, recentTransactions, trend, subscriptions, todo] = await Promise.all([
     db.getInvoiceStats(),
     db.getTransactionStats(),
     db.listClients(),
@@ -163,6 +164,10 @@ router.get('/', requireAdmin, async (req, res) => {
     db.listTransactions({ limit: 5 }),
     db.getDailyNetTrend(14),
     subscriptionStore.listSubscriptions(),
+    todoList().catch((err) => {
+      console.error('Could not build the to do list:', err.message);
+      return null;
+    }),
   ]);
   const subscriptionStats = { total: subscriptions.length, attention: 0, overdueLabels: [] };
   for (const sub of subscriptions) {
@@ -182,9 +187,21 @@ router.get('/', requireAdmin, async (req, res) => {
       recentInvoices,
       recentTransactions,
       trend,
+      todo,
     })
   );
 });
+
+/**
+ * Back to where an invoice action was started: its own page when the form says so,
+ * otherwise the list. Only an invoice page of this app, never a link from elsewhere.
+ */
+function back(req, res, { err } = {}) {
+  const target = typeof req.body.returnTo === 'string' && /^\/admin\/invoices\/[A-Za-z0-9_-]{4,64}$/.test(req.body.returnTo)
+    ? req.body.returnTo
+    : '/admin/invoices';
+  res.redirect(err ? `${target}?err=${encodeURIComponent(err)}` : target);
+}
 
 router.get('/invoices', requireAdmin, async (req, res) => {
   const status = typeof req.query.status === 'string' ? req.query.status : '';
@@ -259,13 +276,13 @@ router.post('/invoices', requireAdmin, async (req, res) => {
 // A full refund of a renewal takes back the time it bought.
 router.post('/invoices/:id/refund', requireAdmin, async (req, res) => {
   const invoice = await db.getInvoice(req.params.id);
-  if (!invoice) return res.redirect('/admin/invoices');
+  if (!invoice) return back(req, res);
   const result = await refundInvoice(invoice, Math.round(parseFloat(req.body.amount) * 100), req.body.reason, {
     throughPaystack: req.body.throughPaystack === '1',
     base: baseUrl(req),
   });
-  if (!result.ok) return res.redirect(`/admin/invoices?err=${encodeURIComponent(result.reason)}`);
-  res.redirect('/admin/invoices');
+  if (!result.ok) return back(req, res, { err: result.reason });
+  back(req, res);
 });
 
 // Part of an invoice paid outside Paystack. The rest stays owed, and anything the
@@ -279,9 +296,9 @@ router.post('/invoices/:id/part-payment', requireAdmin, async (req, res) => {
       note: (req.body.note || '').trim(),
       paidAt: receivedOn(req.body.receivedOn),
     });
-    if (!result.ok) return res.redirect(`/admin/invoices?err=${encodeURIComponent(result.reason)}`);
+    if (!result.ok) return back(req, res, { err: result.reason });
   }
-  res.redirect('/admin/invoices');
+  back(req, res);
 });
 
 // Let an invoice go without payment, with a reason that is kept on the invoice.
@@ -289,17 +306,17 @@ router.post('/invoices/:id/waive', requireAdmin, async (req, res) => {
   const invoice = await db.getInvoice(req.params.id);
   if (invoice) {
     const result = await waiveInvoice(invoice, req.body.reason, { base: baseUrl(req) });
-    if (!result.ok) return res.redirect(`/admin/invoices?err=${encodeURIComponent(result.reason)}`);
+    if (!result.ok) return back(req, res, { err: result.reason });
   }
-  res.redirect('/admin/invoices');
+  back(req, res);
 });
 
 router.post('/invoices/:id/cancel', requireAdmin, async (req, res) => {
   const cancelled = await db.cancelInvoice(req.params.id);
   if (!cancelled) {
-    return res.redirect(`/admin/invoices?err=${encodeURIComponent('Part of this invoice has been paid, so it cannot simply be cancelled. Waive the rest, or refund what was paid.')}`);
+    return back(req, res, { err: 'Part of this invoice has been paid, so it cannot simply be cancelled. Waive the rest, or refund what was paid.' });
   }
-  res.redirect('/admin/invoices');
+  back(req, res);
 });
 
 // The day money actually arrived (a bank transfer from last week), never in the future.
@@ -312,7 +329,7 @@ function receivedOn(value) {
 router.post('/invoices/:id/edit', requireAdmin, async (req, res) => {
   const { description, amount } = req.body;
   const amountNum = parseFloat(amount);
-  if (!amountNum || amountNum <= 0) return res.redirect('/admin/invoices');
+  if (!amountNum || amountNum <= 0) return back(req, res);
 
   await db.updateInvoice(req.params.id, { description, amount: Math.round(amountNum * 100) });
   // Only the one-time edit form carries this; an unticked box sends nothing, hence the marker.
@@ -320,7 +337,7 @@ router.post('/invoices/:id/edit', requireAdmin, async (req, res) => {
   if (req.body.passOnField === '1') await db.setInvoicePassOn(req.params.id, req.body.passOn === '1');
   const due = req.body.dueDate ? parseDateInput(req.body.dueDate) : null;
   if (due) await db.setInvoiceDueDate(req.params.id, due.toISOString());
-  res.redirect('/admin/invoices');
+  back(req, res);
 });
 
 // For payment that happened outside Paystack — cash, bank transfer, mobile
@@ -331,7 +348,32 @@ router.post('/invoices/:id/mark-paid', requireAdmin, async (req, res) => {
   if (invoice) {
     await recordPayment(invoice, null, { base: baseUrl(req), via: 'manual', note: (req.body.note || '').trim(), paidAt: receivedOn(req.body.receivedOn) });
   }
-  res.redirect('/admin/invoices');
+  back(req, res);
+});
+
+// One invoice: what it is for, what has been paid and how, and everything that can be
+// done with it, each action coming back here.
+router.get('/invoices/:id', requireAdmin, async (req, res) => {
+  const invoice = await db.getInvoice(req.params.id);
+  if (!invoice) return res.redirect('/admin/invoices');
+  const [payments, clientRecord, project, subscription] = await Promise.all([
+    db.listInvoicePayments(invoice.id),
+    invoice.client_id ? db.getClient(invoice.client_id) : null,
+    invoice.project_id ? db.getProject(invoice.project_id) : null,
+    invoice.subscription_id ? subscriptionStore.getSubscription(invoice.subscription_id) : null,
+  ]);
+  res.render(
+    'invoice-detail',
+    viewVars({
+      invoice,
+      payments,
+      clientRecord,
+      project,
+      subscription,
+      baseUrl: baseUrl(req),
+      err: typeof req.query.err === 'string' ? req.query.err.slice(0, 300) : '',
+    })
+  );
 });
 
 module.exports = router;

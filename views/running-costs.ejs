@@ -37,6 +37,39 @@
           </div>
         </div>
 
+        <div class="card">
+          <div class="card-head-row">
+            <h2 style="margin:0">Money in and out, <%= month.label %></h2>
+            <div class="month-nav">
+              <a href="/admin/running-costs?month=<%= month.prev %>" class="btn btn-secondary btn-sm">&larr; Earlier</a>
+              <% if (month.next) { %><a href="/admin/running-costs?month=<%= month.next %>" class="btn btn-secondary btn-sm">Later &rarr;</a><% } %>
+            </div>
+          </div>
+          <p class="muted" style="font-size:0.85rem">For each project: what its client paid you this month, what you paid its providers, and what you kept.</p>
+          <% if (byProject.length === 0) { %>
+            <p class="empty-state">No money in or out for any project this month.</p>
+          <% } else { %>
+            <div class="table-wrap">
+              <table>
+                <thead><tr><th>Project</th><th>Client paid you</th><th>You paid providers</th><th>You kept</th></tr></thead>
+                <tbody>
+                  <% byProject.forEach(row => { %>
+                    <tr>
+                      <td><a href="/admin/clients/<%= row.client_id %>"><%= row.name %></a><div class="muted" style="font-size:0.8rem"><%= row.client_name %></div></td>
+                      <td><%= money(row.paidIn) %> <%= currency %></td>
+                      <td>
+                        <%= money(row.paidOut) %> <%= currency %>
+                        <% if (row.waiting > 0) { %><div class="badge badge-pending" style="margin-top:4px"><%= row.waiting %> still to pay</div><% } %>
+                      </td>
+                      <td><strong style="color:<%= row.kept >= 0 ? 'var(--success)' : 'var(--danger)' %>"><%= money(row.kept) %> <%= currency %></strong></td>
+                    </tr>
+                  <% }) %>
+                </tbody>
+              </table>
+            </div>
+          <% } %>
+        </div>
+
         <% if (passOn.length > 0) { %>
           <div class="card">
             <h2>The client has paid: now pay the provider</h2>

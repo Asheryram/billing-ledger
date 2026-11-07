@@ -1,0 +1,236 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title><%= invoice.invoice_number %> — <%= businessName %></title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+  <%
+    const paidSoFar = Number(invoice.amount_paid) || 0;
+    const owed = Math.max(0, invoice.amount - paidSoFar);
+    const refunded = Number(invoice.refunded_amount) || 0;
+    const overdue = invoice.status === 'pending' && invoice.due_date && new Date(invoice.due_date).getTime() < Date.now();
+    let badge = ['Pending', 'badge-pending'];
+    if (invoice.status === 'refunded') badge = ['Refunded', 'badge-canceled'];
+    else if (invoice.status === 'paid' && invoice.waived_reason) badge = ['Waived', 'badge-canceled'];
+    else if (invoice.status === 'paid') badge = ['Paid', 'badge-paid'];
+    else if (invoice.status === 'canceled') badge = ['Canceled', 'badge-canceled'];
+    else if (overdue) badge = ['Overdue', 'badge-canceled'];
+    else if (paidSoFar > 0) badge = ['Part-paid', 'badge-pending'];
+    const back = `/admin/invoices/${invoice.id}`;
+    const today = new Date().toISOString().slice(0, 10);
+    const day = (value) => (value ? String(value).slice(0, 10) : '—');
+    const viaLabel = { paystack: 'Paystack', manual: 'Recorded by hand', part: 'Part payment', credit: 'Account credit' };
+  %>
+  <div class="app-shell">
+    <%- include('partials/sidebar', { active: 'invoices' }) %>
+    <main class="app-main">
+      <div class="container">
+        <p style="margin:0 0 8px"><a href="/admin/invoices" class="muted">&larr; All invoices</a></p>
+        <div class="invoice-head">
+          <div>
+            <h1 style="margin-bottom:6px"><%= invoice.invoice_number %> <span class="badge <%= badge[1] %>" style="vertical-align:middle"><%= badge[0] %></span></h1>
+            <p class="subtitle" style="margin:0"><%= invoice.description || 'No description' %></p>
+          </div>
+          <div class="invoice-head-amount">
+            <div class="stat-value"><%= money(invoice.amount) %> <%= invoice.currency %></div>
+            <% if (invoice.status === 'pending' && paidSoFar > 0) { %>
+              <div class="muted" style="font-size:0.85rem"><%= money(paidSoFar) %> paid · <strong><%= money(owed) %></strong> still owed</div>
+            <% } else if (invoice.status === 'pending') { %>
+              <div class="muted" style="font-size:0.85rem"><%= overdue ? 'Overdue since' : 'Due' %> <%= day(invoice.due_date) %></div>
+            <% } %>
+            <% if (refunded > 0) { %><div class="muted" style="font-size:0.85rem"><%= money(refunded) %> refunded</div><% } %>
+          </div>
+        </div>
+
+        <% if (err) { %><p class="error"><%= err %></p><% } %>
+
+        <div class="two-col">
+          <div class="card">
+            <h2>Details</h2>
+            <dl class="detail-list">
+              <dt>Billed to</dt>
+              <dd>
+                <% if (clientRecord) { %><a href="/admin/clients/<%= clientRecord.id %>"><%= invoice.client_name %></a><% } else { %><%= invoice.client_name %><% } %>
+                <div class="muted" style="font-size:0.82rem"><%= invoice.client_email %></div>
+              </dd>
+              <% if (project) { %><dt>Project</dt><dd><%= project.name %></dd><% } %>
+              <% if (subscription) { %>
+                <dt>Subscription</dt>
+                <dd><a href="/admin/subscriptions/<%= subscription.id %>"><%= subscription.plan_name %></a>
+                  <% if (invoice.period_start && invoice.period_end) { %><div class="muted" style="font-size:0.82rem">For <%= day(invoice.period_start) %> to <%= day(invoice.period_end) %></div><% } %>
+                </dd>
+              <% } else if (invoice.due_date) { %>
+                <dt>Kind</dt>
+                <dd>One-time item<%= Number(invoice.pauses_project) === 1 ? ', can limit the app if unpaid' : '' %></dd>
+              <% } %>
+              <dt>Created</dt><dd><%= day(invoice.created_at) %></dd>
+              <% if (invoice.due_date) { %><dt>Due</dt><dd><%= day(invoice.due_date) %></dd><% } %>
+              <% if (invoice.paid_at) { %><dt><%= invoice.waived_reason ? 'Waived' : 'Paid' %></dt><dd><%= day(invoice.paid_at) %></dd><% } %>
+              <% if (Number(invoice.tax_amount) > 0) { %><dt>Tax</dt><dd>Includes <%= invoice.tax_name %> <%= money(invoice.tax_amount) %></dd><% } %>
+              <% if (invoice.waived_reason) { %><dt>Why waived</dt><dd><%= invoice.waived_reason %></dd><% } %>
+              <% if (!invoice.subscription_id && invoice.project_id) { %>
+                <dt>In the client's app</dt><dd><%= Number(invoice.show_in_app) === 1 ? 'Shown, with a pay button' : 'Not shown' %></dd>
+              <% } %>
+              <% if (Number(invoice.pass_on) === 1) { %>
+                <dt>Provider</dt>
+                <dd><% if (invoice.passed_on_at) { %>Paid <%= day(invoice.passed_on_at) %><%= invoice.passed_on_amount ? `, ${money(invoice.passed_on_amount)} ${invoice.currency}` : '' %><% } else if (invoice.status === 'paid') { %><a href="/admin/running-costs">Still to pay, tick it off on Running costs</a><% } else { %>To pay once the client pays<% } %></dd>
+              <% } %>
+            </dl>
+          </div>
+
+          <div class="card">
+            <h2><%= invoice.status === 'pending' ? 'Pay link' : 'Documents' %></h2>
+            <% if (invoice.status === 'pending') { %>
+              <p class="muted" style="margin-top:0;font-size:0.85rem">Send this to the client by WhatsApp or email. It charges what is still owed.</p>
+              <div class="link-row">
+                <input type="text" readonly value="<%= baseUrl %>/pay/<%= invoice.id %>" onclick="this.select()">
+                <button type="button" class="btn-secondary btn-sm" onclick="copyLink(this)">Copy</button>
+              </div>
+            <% } %>
+            <p style="margin-bottom:0"><a href="/pay/<%= invoice.id %>/print" target="_blank" rel="noopener"><%= invoice.status === 'paid' ? 'Receipt' : 'Printable invoice' %> &#8599;</a></p>
+          </div>
+        </div>
+
+        <div class="card">
+          <h2>Payments</h2>
+          <% if (payments.length === 0) { %>
+            <p class="empty-state">Nothing paid yet.</p>
+          <% } else { %>
+            <div class="table-wrap">
+              <table>
+                <thead><tr><th>Date</th><th>Amount</th><th>How</th><th>Note</th></tr></thead>
+                <tbody>
+                  <% payments.forEach(p => { %>
+                    <tr>
+                      <td><%= day(p.paid_at) %></td>
+                      <td><%= money(p.amount) %> <%= invoice.currency %></td>
+                      <td><%= viaLabel[p.via] || p.via %></td>
+                      <td class="muted"><%= p.note || p.reference || '' %></td>
+                    </tr>
+                  <% }) %>
+                </tbody>
+              </table>
+            </div>
+          <% } %>
+        </div>
+
+        <% if (invoice.status === 'pending') { %>
+          <div class="two-col">
+            <div class="card">
+              <h2>Record a payment</h2>
+              <p class="muted" style="margin-top:0;font-size:0.85rem">For money that came in outside Paystack: cash, bank transfer, Mobile Money sent directly. A Paystack payment records itself.</p>
+              <form method="POST" action="/admin/invoices/<%= invoice.id %>/part-payment">
+                <input type="hidden" name="returnTo" value="<%= back %>">
+                <label>Amount received (<%= invoice.currency %>)
+                  <input type="number" name="amount" min="0.01" step="0.01" value="<%= (owed / 100).toFixed(2) %>" required>
+                </label>
+                <label>How did they pay? (optional)
+                  <input type="text" name="note" placeholder="e.g. Cash, Bank transfer, Momo direct">
+                </label>
+                <label>Received on
+                  <input type="date" name="receivedOn" value="<%= today %>" max="<%= today %>">
+                </label>
+                <p class="muted" style="font-size:0.8rem">The whole <%= money(owed) %> settles it; less keeps it open for the rest; more becomes account credit.</p>
+                <button type="submit" class="btn-success btn-sm">Record payment</button>
+              </form>
+            </div>
+
+            <div class="card">
+              <h2>Change it</h2>
+              <form method="POST" action="/admin/invoices/<%= invoice.id %>/edit">
+                <input type="hidden" name="returnTo" value="<%= back %>">
+                <label>What's this for?
+                  <input type="text" name="description" value="<%= invoice.description || '' %>">
+                </label>
+                <label>Amount (<%= invoice.currency %>)
+                  <input type="number" name="amount" min="1" step="0.01" value="<%= (invoice.amount / 100).toFixed(2) %>" required>
+                </label>
+                <% if (!invoice.subscription_id && invoice.due_date) { %>
+                  <label>Due date
+                    <input type="date" name="dueDate" value="<%= day(invoice.due_date) %>">
+                  </label>
+                <% } %>
+                <% if (!invoice.subscription_id && invoice.project_id) { %>
+                  <input type="hidden" name="showInAppField" value="1">
+                  <label style="display:flex;gap:8px;align-items:center">
+                    <input type="checkbox" name="showInApp" value="1" style="width:auto" <%= Number(invoice.show_in_app) === 1 ? 'checked' : '' %>>
+                    Show it in the client's app, with a pay button
+                  </label>
+                <% } %>
+                <% if (!invoice.subscription_id) { %>
+                  <input type="hidden" name="passOnField" value="1">
+                  <label style="display:flex;gap:8px;align-items:center">
+                    <input type="checkbox" name="passOn" value="1" style="width:auto" <%= Number(invoice.pass_on) === 1 ? 'checked' : '' %>>
+                    I pay a provider out of this (remind me once the client pays)
+                  </label>
+                <% } %>
+                <button type="submit" class="btn-sm">Save changes</button>
+              </form>
+            </div>
+          </div>
+
+          <div class="card danger-zone">
+            <h2>Let it go</h2>
+            <div class="two-col" style="margin:0">
+              <form method="POST" action="/admin/invoices/<%= invoice.id %>/waive" onsubmit="return confirm('Waive this invoice? This cannot be undone.')">
+                <input type="hidden" name="returnTo" value="<%= back %>">
+                <p class="muted" style="margin-top:0;font-size:0.85rem"><strong>Waive:</strong> close it without payment, with a reason. Not counted as income; a renewal still moves its subscription on.</p>
+                <label>Reason
+                  <input type="text" name="reason" required placeholder="e.g. Goodwill after downtime">
+                </label>
+                <button type="submit" class="btn-danger btn-sm">Waive invoice</button>
+              </form>
+              <% if (!(paidSoFar > 0)) { %>
+                <form method="POST" action="/admin/invoices/<%= invoice.id %>/cancel" onsubmit="return confirm('Cancel this invoice? Its pay link stops working.')">
+                  <input type="hidden" name="returnTo" value="<%= back %>">
+                  <p class="muted" style="margin-top:0;font-size:0.85rem"><strong>Cancel:</strong> for one sent by mistake. Its pay link stops working. Only while nothing has been paid on it.</p>
+                  <button type="submit" class="btn-danger btn-sm">Cancel invoice</button>
+                </form>
+              <% } %>
+            </div>
+          </div>
+        <% } else if (invoice.status === 'paid' && !invoice.waived_reason && refunded < invoice.amount) { %>
+          <% const viaPaystack = invoice.paystack_reference && !/^(MANUAL|PART|CREDIT|WAIVED)-/.test(invoice.paystack_reference); %>
+          <div class="card danger-zone">
+            <h2>Refund</h2>
+            <p class="muted" style="margin-top:0;font-size:0.85rem">Up to <%= money(invoice.amount - refunded) %> <%= invoice.currency %>. A full refund of a renewal takes back the time it paid for.</p>
+            <form method="POST" action="/admin/invoices/<%= invoice.id %>/refund" onsubmit="return confirm('Refund this amount? This cannot be undone.')">
+              <input type="hidden" name="returnTo" value="<%= back %>">
+              <label>Amount (<%= invoice.currency %>)
+                <input type="number" name="amount" min="0.01" step="0.01" value="<%= ((invoice.amount - refunded) / 100).toFixed(2) %>" required>
+              </label>
+              <label>Reason
+                <input type="text" name="reason" required placeholder="e.g. Charged twice">
+              </label>
+              <% if (viaPaystack) { %>
+                <label style="display:flex;gap:8px;align-items:center">
+                  <input type="checkbox" name="throughPaystack" value="1" checked style="width:auto">
+                  Send the money back through Paystack
+                </label>
+              <% } else { %>
+                <p class="muted" style="font-size:0.82rem">Paid outside Paystack: give the money back yourself, then record it here.</p>
+              <% } %>
+              <button type="submit" class="btn-danger btn-sm">Refund</button>
+            </form>
+          </div>
+        <% } %>
+      </div>
+    </main>
+  </div>
+
+  <script>
+    function copyLink(btn) {
+      const input = btn.previousElementSibling;
+      input.select();
+      navigator.clipboard.writeText(input.value).then(() => {
+        const original = btn.textContent;
+        btn.textContent = 'Copied!';
+        setTimeout(() => { btn.textContent = original; }, 1500);
+      });
+    }
+  </script>
+</body>
+</html>
