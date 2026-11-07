@@ -439,6 +439,83 @@ test('a one-time invoice\'s due date can be moved, and a renewal\'s cannot', asy
   assert.equal((await db.getInvoice(renewal.id)).due_date, '2027-03-20T00:00:00.000Z');
 });
 
+test('two or more invoices waiting give the app one link to pay them all, one invoice does not', async () => {
+  const { clientRecord, project } = await makeProjectWithClient();
+  await subscribe(clientRecord, project, 'App', '2027-03-20T00:00:00.000Z');
+  const base = { clientId: clientRecord.id, projectId: project.id, clientName: clientRecord.name, clientEmail: clientRecord.email, currency: 'GHS', showInApp: true };
+  const a = await db.createInvoice({ ...base, description: 'October backend', amount: 10494 });
+  assert.equal((await licenceFor(project, at('2026-12-01'))).payAllUrl, null);
+  const b = await db.createInvoice({ ...base, description: 'October frontend', amount: 5830 });
+  assert.equal((await licenceFor(project, at('2026-12-01'))).payAllUrl, `${BASE}/pay/bundle?ids=${a.id},${b.id}`);
+});
+
+test('one charge for several invoices records each of them once, and a wrong amount records none', async () => {
+  const bundle = require('../src/bundle');
+  const { clientRecord, project } = await makeProjectWithClient();
+  const base = { clientId: clientRecord.id, projectId: project.id, clientName: clientRecord.name, clientEmail: clientRecord.email, currency: 'GHS' };
+  const a = await db.createInvoice({ ...base, description: 'Backend', amount: 10494 });
+  const b = await db.createInvoice({ ...base, description: 'Frontend', amount: 5830 });
+
+  const wrong = 'BUNDLE-wrong01';
+  for (const invoice of [a, b]) await db.setLastReference(invoice.id, wrong);
+  const off = await bundle.settleBundle(wrong, { status: 'success', amount: 10000, currency: 'GHS', metadata: { invoice_ids: [a.id, b.id] } }, { base: BASE, recordPayment: service.recordPayment });
+  assert.equal(off.mismatch, true);
+  assert.equal((await db.getInvoice(a.id)).status, 'pending', 'never guesses');
+
+  const ref = 'BUNDLE-right01';
+  for (const invoice of [a, b]) await db.setLastReference(invoice.id, ref);
+  const data = { status: 'success', amount: 16324, currency: 'GHS', fees: 245, paid_at: '2026-11-07T10:00:00.000Z', metadata: { invoice_ids: [a.id, b.id] } };
+  const first = await bundle.settleBundle(ref, data, { base: BASE, recordPayment: service.recordPayment });
+  assert.equal(first.settled, true);
+  for (const id of [a.id, b.id]) {
+    const paid = await db.getInvoice(id);
+    assert.equal(paid.status, 'paid');
+    assert.equal(paid.paystack_reference, ref);
+  }
+  // The webhook and the browser both arrive: the second changes nothing and is not a mismatch.
+  const again = await bundle.settleBundle(ref, data, { base: BASE, recordPayment: service.recordPayment });
+  assert.equal(again.settled, true);
+  assert.notEqual(again.mismatch, true);
+});
+
+test('the fee on a combined charge is shared out to the pesewa', () => {
+  const { shareFees } = require('../src/bundle');
+  const shares = shareFees(245, [10494, 5830]);
+  assert.equal(shares.reduce((sum, n) => sum + n, 0), 245);
+  assert.deepEqual(shareFees(0, [1, 2]), [0, 0]);
+});
+
+test('a paid one-time invoice marked pass-on tells the owner to pay the provider and waits to be ticked off', async () => {
+  const { clientRecord, project } = await makeProjectWithClient();
+  const base = { clientId: clientRecord.id, projectId: project.id, clientName: clientRecord.name, clientEmail: clientRecord.email, currency: 'GHS' };
+  const hosting = await db.createInvoice({ ...base, description: 'October backend', amount: 10494, passOn: true });
+  const fee = await db.createInvoice({ ...base, description: 'Build fee', amount: 90000 });
+
+  const mail = mailbox();
+  await service.recordPayment(hosting, 'MANUAL-1', { base: BASE, via: 'manual', deps: mail.deps });
+  await service.recordPayment(fee, 'MANUAL-2', { base: BASE, via: 'manual', deps: mail.deps });
+  const reminders = mail.sent.filter((m) => /now pay the provider/.test(m.subject));
+  assert.equal(reminders.length, 1, 'only the pass-on invoice, never the build fee');
+  assert.match(reminders[0].text, /October backend/);
+
+  assert.deepEqual((await db.listPassOnWaiting()).map((i) => i.id).filter((id) => id === hosting.id), [hosting.id]);
+  assert.equal(await db.markPassedOn(hosting.id, { amount: 9000, note: 'Render' }), true);
+  assert.equal(await db.markPassedOn(hosting.id, { amount: 9000 }), false, 'once only');
+  assert.ok(!(await db.listPassOnWaiting()).some((i) => i.id === hosting.id));
+});
+
+test('a paid renewal of a subscription with a provider cost tells the owner which provider to pay', async () => {
+  const { clientRecord, project } = await makeProjectWithClient();
+  const sub = await subscribe(clientRecord, project, 'Database', '2026-12-05T00:00:00.000Z');
+  await db.setProviderCost(sub.id, { providerName: 'Neon', providerCost: 15000, providerNextDue: null, clientPaysProvider: false });
+  const renewal = await db.createInvoice({ clientId: clientRecord.id, projectId: project.id, clientName: clientRecord.name, clientEmail: clientRecord.email, description: 'Database', amount: 17490, currency: 'GHS', subscriptionId: sub.id });
+  const mail = mailbox();
+  await service.recordPayment(renewal, 'MANUAL-3', { base: BASE, via: 'manual', deps: mail.deps });
+  const reminder = mail.sent.find((m) => /now pay the provider/.test(m.subject));
+  assert.ok(reminder);
+  assert.match(reminder.text, /Pay Neon 150\.00 GHS for Database/);
+});
+
 test('a project with nothing to pay for is never limited', async () => {
   const { project } = await makeProjectWithClient();
   const payload = await licenceFor(project, at('2030-01-01'));

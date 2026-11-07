@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Invoices from <%= businessName %></title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+  <div class="container narrow">
+    <div class="card center">
+      <p class="subtitle" style="margin-bottom:0">Invoices from</p>
+      <h1><%= businessName %></h1>
+
+      <% if (error) { %><p class="error"><%= error %></p><% } %>
+      <% if (notice) { %><p class="muted"><%= notice %></p><% } %>
+
+      <% if (invoices.length === 0) { %>
+        <p class="muted">There is nothing left to pay here. Thank you!</p>
+      <% } else { %>
+        <hr class="divider">
+        <div style="text-align:left">
+          <div class="invoice-line"><span class="label">Billed to</span><span><%= invoices[0].client_name %></span></div>
+          <% invoices.forEach(function (invoice) { %>
+            <div class="invoice-line">
+              <span class="label"><%= invoice.invoice_number %><% if (invoice.description) { %><br><span class="muted" style="font-size:0.85rem"><%= invoice.description %></span><% } %></span>
+              <span>
+                <% if (invoice.status === 'paid') { %>
+                  Paid · <a href="/pay/<%= invoice.id %>/print" target="_blank" rel="noopener">receipt</a>
+                <% } else { %>
+                  <%= ((invoice.amount - (Number(invoice.amount_paid) || 0)) / 100).toFixed(2) %> <%= invoice.currency %>
+                <% } %>
+              </span>
+            </div>
+          <% }) %>
+        </div>
+        <% if (total > 0) { %>
+          <div class="amount-display"><%= (total / 100).toFixed(2) %> <%= currency %></div>
+          <a class="btn" href="/pay/bundle/start?ids=<%= invoices.filter(function (i) { return i.status === 'pending'; }).map(function (i) { return i.id; }).join(',') %>" style="width:100%">Pay all <%= invoices.filter(function (i) { return i.status === 'pending'; }).length %> at once</a>
+          <p class="trust-note">🔒 Secured by Paystack</p>
+          <p class="muted" style="font-size:0.85rem;margin-top:8px">Each invoice gets its own receipt.</p>
+        <% } else { %>
+          <p class="muted">All paid. Thank you!</p>
+        <% } %>
+      <% } %>
+    </div>
+  </div>
+</body>
+</html>

@@ -155,6 +155,7 @@ Filter the list by **Pending, Paid, Canceled, Refunded**, or search by client, n
 | How the client pays | What you do |
 |---|---|
 | **Pay link** (card or mobile money through Paystack) | Nothing. It is recorded, the receipt is sent, the app updates. Paystack's fee is booked as an expense |
+| **Pay all** (several invoices in one Paystack payment, from the app or `/pay/bundle?ids=…`) | Nothing. Each invoice is recorded and gets its own receipt; Paystack's fee is shared across them |
 | **Bank transfer, cash, mobile money sent directly** | Mark as paid or Part payment, with the date it arrived |
 | **Paid too much** | Recorded as usual; the extra becomes account credit |
 | **The webhook was missed** | Nothing. The daily job asks Paystack and records it |
@@ -180,6 +181,8 @@ Credit is never counted as income twice.
 | **See bills to pay** | Running costs | Soonest first: overdue, due soon, whether the client has paid you for that period, your margin |
 | **Record paying a provider** | Running costs → Mark paid (exact amount, note) | Booked as a Running costs expense; next due date moves on |
 | **Reminders** | Automatic | The daily summary email lists provider bills due within 3 days |
+| **Told when the client pays** | Automatic | When a client pays a renewal with a provider cost, or a one-time invoice ticked *I pay a provider out of this*, you get an email to pay the provider |
+| **Tick off a one-time provider payment** | Running costs → The client has paid: now pay the provider → Provider paid (optional amount, note) | Leaves the list and the daily summary; an amount is booked as a Running costs expense |
 
 ---
 

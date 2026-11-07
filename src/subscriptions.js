@@ -548,7 +548,36 @@ async function recordPayment(invoice, reference, { base, via = 'paystack', note,
   }
 
   const applied = invoice.subscription_id ? await finishSubscriptionPayment(invoice.id, { now: when, base, deps: d }) : null;
+  await remindToPayProvider(invoice, { base, deps: d });
   return { justPaid: true, applied };
+}
+
+// The client has paid for something you buy from a provider: now it is your turn. A
+// renewal of a subscription with a provider cost, or a one-time invoice marked "pass on".
+// Never stops the payment being recorded.
+async function remindToPayProvider(invoice, { base, deps } = {}) {
+  try {
+    const d = realDeps(deps);
+    let line = null;
+    if (invoice.subscription_id) {
+      const sub = await store.getSubscription(invoice.subscription_id);
+      if (sub && Number(sub.provider_cost) > 0 && Number(sub.client_pays_provider) !== 1) {
+        line = `Pay ${sub.provider_name || 'the provider'} ${money(sub.provider_cost)} ${sub.currency} for ${sub.plan_name}.`;
+      }
+    } else if (Number(invoice.pass_on) === 1) {
+      line = `Pay the provider for "${invoice.description || invoice.invoice_number}".`;
+    }
+    if (!line) return;
+    const link = base ? `${base.replace(/\/$/, '')}/admin/running-costs` : '/admin/running-costs';
+    await d.sendAdminEmail({
+      subject: `${invoice.client_name} paid: now pay the provider`,
+      text:
+        `${invoice.client_name} paid ${invoice.invoice_number} (${money(invoice.amount)} ${invoice.currency}). ${line}\n\n` +
+        `Tick it off once it is paid: ${link}\nYou are reminded in the daily summary until then.`,
+    });
+  } catch (err) {
+    console.error('Could not send the pay-the-provider reminder:', err.message);
+  }
 }
 
 // Part of an invoice paid outside Paystack. The invoice stays open, and anything it holds
@@ -656,7 +685,21 @@ async function runDaily({ now = new Date(), base, dryRun = false, scheduled = fa
     // 1. A client may have paid at Paystack while our webhook never arrived.
     //    Ask Paystack, so nobody stays blocked over a lost message.
     const since = addDays(now, -30).toISOString();
+    const bundlesChecked = new Set();
     for (const invoice of await store.listPendingForReconcile({ sinceIso: since })) {
+      // Paid together with others: settle the whole charge once, see bundle.js.
+      if (require('./bundle').isBundleReference(invoice.last_reference)) {
+        if (bundlesChecked.has(invoice.last_reference)) continue;
+        bundlesChecked.add(invoice.last_reference);
+        try {
+          const data = await d.verifyTransaction(invoice.last_reference);
+          const result = await require('./bundle').settleBundle(invoice.last_reference, data, { base, via: 'reconcile', recordPayment });
+          if (result.settled) summary.reconciled.push(invoice.last_reference);
+        } catch (err) {
+          if (!/not found/i.test(err.message)) summary.errors.push(`verify ${invoice.last_reference}: ${err.message}`);
+        }
+        continue;
+      }
       try {
         const data = await d.verifyTransaction(invoice.last_reference);
         const asked = data.requested_amount ?? data.amount;
@@ -834,6 +877,10 @@ async function runDaily({ now = new Date(), base, dryRun = false, scheduled = fa
       if (bill.days <= 3) {
         summary.providerBills.push(`${bill.sub.provider_name || 'Provider'}: ${money(bill.cost)} ${bill.sub.currency} for ${bill.sub.client_name} / ${bill.sub.plan_name}, ${bill.days < 0 ? `${-bill.days} day(s) overdue` : `due ${bill.due}`}${bill.covered ? '' : ' (client has not paid you yet)'}`);
       }
+    }
+    // Paid by the client, provider not paid yet: every day until it is ticked off.
+    for (const invoice of await db.listPassOnWaiting()) {
+      summary.providerBills.push(`${invoice.client_name} paid ${invoice.invoice_number} (${invoice.description || 'one-time'}) on ${String(invoice.paid_at).slice(0, 10)}: pay the provider, then tick it off on Running costs`);
     }
   } catch (err) {
     summary.errors.push(`provider bills: ${err.message}`);

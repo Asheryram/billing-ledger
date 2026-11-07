@@ -37,6 +37,43 @@
           </div>
         </div>
 
+        <% if (passOn.length > 0) { %>
+          <div class="card">
+            <h2>The client has paid: now pay the provider</h2>
+            <p class="muted">One-time invoices you pass on to a provider. Each stays here, and in the daily summary, until you tick it off.</p>
+            <div class="table-wrap">
+              <table>
+                <thead><tr><th>Client paid</th><th>For</th><th>Amount</th><th></th></tr></thead>
+                <tbody>
+                  <% passOn.forEach(inv => { %>
+                    <tr>
+                      <td><strong><%= String(inv.paid_at).slice(0, 10) %></strong><div class="muted" style="font-size:0.8rem"><%= inv.invoice_number %></div></td>
+                      <td><%= inv.description || 'One-time item' %><div class="muted" style="font-size:0.8rem"><%= inv.client_name %></div></td>
+                      <td><%= money(inv.amount) %> <%= inv.currency %></td>
+                      <td>
+                        <details class="edit-project">
+                          <summary>Provider paid</summary>
+                          <div class="edit-form">
+                            <form method="POST" action="/admin/running-costs/invoice/<%= inv.id %>/passed-on">
+                              <label>What you paid them (<%= inv.currency %>, optional)
+                                <input type="number" name="amount" min="0.01" step="0.01" placeholder="booked as a Running costs expense">
+                              </label>
+                              <label>Note (optional)
+                                <input type="text" name="note" placeholder="e.g. Render, card ending 4242">
+                              </label>
+                              <button type="submit" class="btn-success btn-sm">Tick off</button>
+                            </form>
+                          </div>
+                        </details>
+                      </td>
+                    </tr>
+                  <% }) %>
+                </tbody>
+              </table>
+            </div>
+          </div>
+        <% } %>
+
         <div class="card">
           <h2>Bills to pay, soonest first</h2>
           <% if (bills.length === 0) { %>

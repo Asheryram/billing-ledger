@@ -32,7 +32,7 @@ const INVOICE_PREFIX = process.env.INVOICE_PREFIX || 'SAGEINV';
 // A database already at this version skips migrate() entirely, which matters on a
 // serverless host: each cold start used to run every statement below, one network round
 // trip each, and took long enough that client apps gave up waiting for their licence.
-const SCHEMA_VERSION = '2026-11-06.1';
+const SCHEMA_VERSION = '2026-11-07.1';
 
 async function init() {
   // A local file is shared with scripts and the daily job: wait a moment for a lock
@@ -339,6 +339,11 @@ async function migrate() {
     // A one-time invoice the client's app may list with a pay button. Off by default:
     // most one-time items are the developer's own fees and stay out of the app.
     'ALTER TABLE invoices ADD COLUMN show_in_app INTEGER NOT NULL DEFAULT 0',
+    // A one-time invoice whose money you pass on to a provider (hosting, a database). Once
+    // the client pays, it waits on Running costs until you tick that the provider is paid.
+    'ALTER TABLE invoices ADD COLUMN pass_on INTEGER NOT NULL DEFAULT 0',
+    'ALTER TABLE invoices ADD COLUMN passed_on_at TEXT',
+    'ALTER TABLE invoices ADD COLUMN passed_on_note TEXT',
     // A free trial, and a pause with an end date (time paid for is kept for afterwards).
     'ALTER TABLE subscriptions ADD COLUMN trial_until TEXT',
     'ALTER TABLE subscriptions ADD COLUMN paused_at TEXT',
@@ -714,6 +719,7 @@ async function createInvoice({
   amount,
   currency,
   showInApp,
+  passOn,
   subscriptionId,
   periodStart,
   periodEnd,
@@ -739,8 +745,8 @@ async function createInvoice({
         sql: `INSERT INTO invoices
                 (id, invoice_number, client_id, project_id, client_name, client_email, description, amount, currency,
                  status, created_at, subscription_id, period_start, period_end, due_date,
-                 pauses_project, grace_days, suspend_after_days, period_months, tax_name, tax_percent, tax_amount, show_in_app)
-              VALUES (?, ? || printf('%04d', (SELECT COUNT(*) + 1 FROM invoices)), ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+                 pauses_project, grace_days, suspend_after_days, period_months, tax_name, tax_percent, tax_amount, show_in_app, pass_on)
+              VALUES (?, ? || printf('%04d', (SELECT COUNT(*) + 1 FROM invoices)), ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         args: [
           id,
           `${INVOICE_PREFIX}-`,
@@ -764,6 +770,7 @@ async function createInvoice({
           tax.percent,
           tax.amount,
           showInApp ? 1 : 0,
+          passOn ? 1 : 0,
         ],
       });
       return getInvoice(id);
@@ -832,6 +839,12 @@ async function listInvoicesByClient(clientId) {
 
 async function setLastReference(id, reference) {
   await client.execute({ sql: 'UPDATE invoices SET last_reference = ? WHERE id = ?', args: [reference, id] });
+}
+
+// Every invoice a charge was started for: one, or several paid together (see bundle.js).
+async function findAllByReference(reference) {
+  const result = await client.execute({ sql: 'SELECT * FROM invoices WHERE last_reference = ?', args: [reference] });
+  return result.rows;
 }
 
 async function findByReference(reference) {
@@ -1186,6 +1199,46 @@ async function setInvoiceShowInApp(id, show) {
     sql: `UPDATE invoices SET show_in_app = ? WHERE id = ? AND status = 'pending' AND subscription_id IS NULL`,
     args: [show ? 1 : 0, id],
   });
+}
+
+// Whether you pass this one-time invoice's money on to a provider. Changeable until the
+// provider has been paid.
+async function setInvoicePassOn(id, passOn) {
+  await client.execute({
+    sql: 'UPDATE invoices SET pass_on = ? WHERE id = ? AND subscription_id IS NULL AND passed_on_at IS NULL',
+    args: [passOn ? 1 : 0, id],
+  });
+}
+
+// Paid by the client, and waiting for you to pay the provider.
+async function listPassOnWaiting() {
+  const result = await client.execute(
+    "SELECT * FROM invoices WHERE pass_on = 1 AND passed_on_at IS NULL AND status = 'paid' ORDER BY paid_at"
+  );
+  return result.rows;
+}
+
+// You paid the provider. Booked as a Running costs expense when an amount is given.
+async function markPassedOn(id, { amount, note, paidAt = new Date() } = {}) {
+  const invoice = await getInvoice(id);
+  if (!invoice) return false;
+  const when = new Date(paidAt).toISOString();
+  const done = await client.execute({
+    sql: "UPDATE invoices SET passed_on_at = ?, passed_on_note = ? WHERE id = ? AND pass_on = 1 AND passed_on_at IS NULL AND status = 'paid'",
+    args: [when, note || null, id],
+  });
+  if (done.rowsAffected === 0) return false;
+  if (amount > 0) {
+    const category = await createCategory({ name: 'Running costs', type: 'expense' });
+    await createTransaction({
+      categoryId: category.id,
+      amount,
+      currency: invoice.currency,
+      description: `Provider for ${invoice.client_name} / ${invoice.description || invoice.invoice_number}${note ? ` (${note})` : ''}`,
+      occurredAt: when.slice(0, 10),
+    });
+  }
+  return true;
 }
 
 // Moves a one-time invoice's due date. A renewal's date comes from its subscription, so
@@ -2043,6 +2096,7 @@ module.exports = {
   getInvoiceStats,
   setLastReference,
   findByReference,
+  findAllByReference,
   markPaid,
   markPaidManually,
   updateProjectBilling,
@@ -2100,6 +2154,9 @@ module.exports = {
   cancelInvoice,
   updateInvoice,
   setInvoiceShowInApp,
+  setInvoicePassOn,
+  listPassOnWaiting,
+  markPassedOn,
   setInvoiceDueDate,
   createClientRecord,
   getClient,
