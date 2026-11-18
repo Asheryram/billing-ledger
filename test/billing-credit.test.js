@@ -236,7 +236,7 @@ test('a partial refund is only money: the invoice stays paid and the subscriptio
   const mail = mailbox();
   await service.runDaily({ now: at('2026-10-25'), base: BASE, deps: mail.deps });
   const [invoice] = await store.listOpenInvoicesForProject(project.id);
-  await service.recordPayment(invoice, 'ref-paid', { base: BASE, paidAt: at('2026-10-30'), deps: mail.deps });
+  await service.recordPayment(invoice, 'ref-paid-partial', { base: BASE, paidAt: at('2026-10-30'), deps: mail.deps });
 
   const result = await service.refundInvoice(await db.getInvoice(invoice.id), 3000, 'Partial goodwill', { base: BASE, deps: mail.deps });
   assert.equal(result.ok, true);

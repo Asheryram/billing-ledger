@@ -1146,7 +1146,7 @@ async function waiveInvoice(id, reason, at = new Date()) {
 
 async function listInvoicePayments(invoiceId) {
   const result = await client.execute({
-    sql: 'SELECT * FROM invoice_payments WHERE invoice_id = ? ORDER BY paid_at',
+    sql: 'SELECT * FROM invoice_payments WHERE invoice_id = ? ORDER BY paid_at, rowid',
     args: [invoiceId],
   });
   return result.rows;

@@ -180,6 +180,9 @@ test('a project that just stopped gets its own urgent email, and quiet apps are 
   const { clientRecord, project } = await makeProject();
   const sub = await subscribe(clientRecord, project, '2026-10-01T00:00:00.000Z');
   await store.updateSubscription(sub.id, { last_stage: 'restricted' });
+  // Created well before the simulated day, not "now" on the wall clock: otherwise this
+  // test passes or fails depending on the date it runs.
+  await db.raw.execute({ sql: 'UPDATE subscriptions SET created_at = ? WHERE id = ?', args: ['2026-09-01T00:00:00.000Z', sub.id] });
   const mail = mailbox();
   const summary = await service.runDaily({ now: at('2026-11-15'), base: BASE, deps: mail.deps });
   assert.ok(mail.admin().some((s) => s.startsWith('Paused for non-payment')));

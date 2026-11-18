@@ -163,7 +163,7 @@ test('a part payment leaves the rest owed, keeps the item holding the app back, 
   const item = await oneTime(clientRecord, project, { amount: 50000, due: '2026-11-01' });
   const mail = mailbox();
 
-  const part = await service.recordPartPayment(item, 20000, { base: BASE, note: 'Cash', deps: mail.deps });
+  const part = await service.recordPartPayment(item, 20000, { base: BASE, note: 'Cash', paidAt: at('2026-11-10'), deps: mail.deps });
   assert.equal(part.ok, true);
   assert.equal(part.full, false);
   assert.equal(part.balance, 30000);
@@ -204,7 +204,7 @@ test('a part payment on a renewal keeps the subscription overdue until the rest 
   assert.equal((await licenceFor(project, at('2026-11-15'))).stage, 'restricted');
   assert.equal((await store.getSubscription(sub.id)).paid_through.slice(0, 10), '2026-11-01', 'not moved on by a part payment');
 
-  await service.recordPayment(await db.getInvoice(invoice.id), 'ref-rest', { base: BASE, paidAt: at('2026-11-15'), deps: mail.deps });
+  await service.recordPayment(await db.getInvoice(invoice.id), 'ref-rest-renewal', { base: BASE, paidAt: at('2026-11-15'), deps: mail.deps });
   assert.equal((await licenceFor(project, at('2026-11-15'))).stage, 'active');
   assert.equal(await incomeFor(invoice.id), 50000);
 });
