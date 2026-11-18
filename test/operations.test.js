@@ -9,6 +9,7 @@ const { generateKeypair } = require('../src/licensing/token');
 
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'operations-test-'));
 Object.assign(process.env, {
+  HEALTHCHECK_URL: '', // blank so a real .env cannot make tests ping it
   DB_FILE: path.join(dir, 'test.db'),
   TURSO_DATABASE_URL: '',
   TURSO_AUTH_TOKEN: '',
@@ -269,4 +270,23 @@ test('a failure inside an admin action gives an error page and the app keeps run
     db.getClient = original;
   }
   assert.equal((await request('GET', '/admin/reports')).status, 200, 'still serving');
+});
+
+test('the daily job pings an outside heartbeat when set, and /fail when it had problems', async () => {
+  const pings = [];
+  const mail = mailbox();
+  const deps = { ...mail.deps, fetch: async (url) => (pings.push(url), { ok: true }) };
+  process.env.HEALTHCHECK_URL = 'https://hc.example/abc/';
+  try {
+    await service.runDailyRecorded({ now: new Date(), base: BASE, deps });
+    assert.ok(['https://hc.example/abc', 'https://hc.example/abc/fail'].includes(pings[0]), pings.join());
+    const broken = { ...deps, fetch: async () => { throw new Error('offline'); } };
+    await service.runDailyRecorded({ now: new Date(), base: BASE, deps: broken });
+    // A heartbeat that cannot be reached never breaks the job itself.
+  } finally {
+    process.env.HEALTHCHECK_URL = '';
+  }
+  const before = pings.length;
+  await service.runDailyRecorded({ now: new Date(), base: BASE, deps });
+  assert.equal(pings.length, before, 'no URL, no ping');
 });

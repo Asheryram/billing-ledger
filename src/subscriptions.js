@@ -1060,10 +1060,28 @@ async function runDailyRecorded(options = {}) {
   try {
     const summary = await runDaily(options);
     await db.finishJobRun(runId, { ok: summary.errors.length === 0, summary, error: summary.errors.join('; ') || null });
+    await pingHeartbeat(summary.errors.length === 0, options.deps);
     return summary;
   } catch (err) {
     await db.finishJobRun(runId, { ok: false, error: err.message });
+    await pingHeartbeat(false, options.deps);
     throw err;
+  }
+}
+
+// An outside check that the daily job ran. The job's own health warning lives inside
+// the app, so it cannot tell you the app or its scheduler stopped altogether; a
+// heartbeat service (healthchecks.io, Better Stack, Cronitor...) alerts when the ping
+// does not arrive. Set HEALTHCHECK_URL to the check's ping URL; a run with problems pings
+// HEALTHCHECK_URL + "/fail", the convention those services share. Never fails the job.
+async function pingHeartbeat(ok, deps = {}) {
+  const url = (process.env.HEALTHCHECK_URL || '').trim().replace(/\/$/, '');
+  if (!url) return;
+  const doFetch = deps.fetch || fetch;
+  try {
+    await doFetch(ok ? url : `${url}/fail`, { method: 'POST', signal: AbortSignal.timeout(5000) });
+  } catch (err) {
+    console.error('Heartbeat ping failed:', err.message);
   }
 }
 
