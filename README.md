@@ -37,7 +37,7 @@ working for, what for, whether they've paid, and where your money stands.
 
 ## 1. Local setup
 
-Requires Node.js 18 or newer.
+Requires Node.js 22 or newer (the test script relies on `node --test` glob support).
 
 ```bash
 npm install

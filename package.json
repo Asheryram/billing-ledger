@@ -4,7 +4,7 @@
   "description": "Simple payment-collection app: create invoices as admin, send clients a link, they pay via Paystack.",
   "main": "src/server.js",
   "engines": {
-    "node": ">=18"
+    "node": ">=22"
   },
   "scripts": {
     "start": "node src/server.js",
