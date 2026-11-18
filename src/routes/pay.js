@@ -15,6 +15,24 @@ function businessName() {
   return process.env.BUSINESS_NAME || 'Your Business';
 }
 
+// Whether a verified Paystack charge was started for this invoice. The reference in the
+// callback URL comes from the browser, so a client who paid one invoice could otherwise
+// replay that reference against another invoice for the same amount and have it marked
+// paid too. Every charge we start carries the invoice id in its metadata and a reference
+// built from the invoice number; either one ties it to this invoice.
+function chargeIsForInvoice(data, invoice) {
+  let metadata = data && data.metadata;
+  if (typeof metadata === 'string') {
+    try {
+      metadata = JSON.parse(metadata);
+    } catch {
+      metadata = null;
+    }
+  }
+  if (metadata && metadata.invoice_id != null) return String(metadata.invoice_id) === String(invoice.id);
+  return typeof data.reference === 'string' && data.reference.startsWith(`${invoice.invoice_number}-`);
+}
+
 // ── Several invoices at once ─────────────────────────────────────────────
 // Declared before '/:id' so "bundle" is never read as an invoice id.
 
@@ -137,7 +155,12 @@ router.get('/:id/callback', async (req, res) => {
 
   try {
     if (reference) {
-      const data = await paystack.verifyTransaction(reference);
+      const data = await paystack.verifyTransaction(String(reference));
+      if (!chargeIsForInvoice(data, invoice)) {
+        console.warn(`Callback for ${invoice.invoice_number} used reference ${reference}, which belongs to another charge; ignored.`);
+        const updated = await db.getInvoice(invoice.id);
+        return res.render('invoice-result', { invoice: updated, businessName: businessName() });
+      }
       // Compared with what was asked for: if the customer chose to bear Paystack's fee, the
       // amount charged is higher than the invoice, and that is still a full payment.
       const asked = data.requested_amount ?? data.amount;

@@ -354,3 +354,58 @@ test('Reports never add currencies together: one currency at a time', async () =
   assert.match(page, /href="\/admin\/reports\?currency=GHS"/);
   assert.match(page, /class="active">USD</);
 });
+
+// ---------------------------------------------------------------- payment callback
+
+test('a payment reference from one invoice cannot mark another invoice paid', async () => {
+  const { clientRecord, project } = await setup();
+  const paidOne = await invoiceFor(clientRecord, project, 50000);
+  const victim = await invoiceFor(clientRecord, project, 50000);
+  const reference = `${paidOne.invoice_number}-abc123`;
+  const original = paystack.verifyTransaction;
+  paystack.verifyTransaction = async (ref) => ({
+    status: 'success', reference: ref, amount: 50000, currency: 'GHS', paid_at: new Date().toISOString(),
+    metadata: { invoice_id: paidOne.id },
+  });
+  try {
+    // The client paid the first invoice, then replays its reference against the second.
+    await fetch(`${origin}/pay/${victim.id}/callback?reference=${encodeURIComponent(reference)}`);
+    assert.equal((await db.getInvoice(victim.id)).status, 'pending', 'the other invoice stays unpaid');
+
+    // The genuine return for the invoice that was paid still works.
+    await fetch(`${origin}/pay/${paidOne.id}/callback?reference=${encodeURIComponent(reference)}`);
+    assert.equal((await db.getInvoice(paidOne.id)).status, 'paid');
+  } finally {
+    paystack.verifyTransaction = original;
+  }
+});
+
+test('without metadata, a charge counts only for the invoice its reference was built from', async () => {
+  const { clientRecord, project } = await setup();
+  const one = await invoiceFor(clientRecord, project, 7000);
+  const other = await invoiceFor(clientRecord, project, 7000);
+  const reference = `${one.invoice_number}-def456`;
+  const original = paystack.verifyTransaction;
+  paystack.verifyTransaction = async (ref) => ({ status: 'success', reference: ref, amount: 7000, currency: 'GHS' });
+  try {
+    await fetch(`${origin}/pay/${other.id}/callback?reference=${encodeURIComponent(reference)}`);
+    assert.equal((await db.getInvoice(other.id)).status, 'pending');
+    await fetch(`${origin}/pay/${one.id}/callback?reference=${encodeURIComponent(reference)}`);
+    assert.equal((await db.getInvoice(one.id)).status, 'paid');
+  } finally {
+    paystack.verifyTransaction = original;
+  }
+});
+
+test('the database refuses to settle two invoices with one Paystack charge', async () => {
+  const { clientRecord, project } = await setup();
+  const first = await invoiceFor(clientRecord, project, 3000);
+  const second = await invoiceFor(clientRecord, project, 3000);
+  const mail = mailbox();
+  const a = await service.recordPayment(first, 'T-SHARED-1', { base: BASE, deps: mail.deps });
+  assert.equal(a.justPaid, true);
+  const b = await service.recordPayment(await db.getInvoice(second.id), 'T-SHARED-1', { base: BASE, deps: mail.deps });
+  assert.equal(b.justPaid, false);
+  assert.equal((await db.getInvoice(second.id)).status, 'pending');
+  assert.ok(mail.sent.some((m) => /reference reused/i.test(m.subject)), 'the admin is told');
+});

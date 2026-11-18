@@ -522,6 +522,14 @@ async function recordPayment(invoice, reference, { base, via = 'paystack', note,
     // A payment for an invoice that was canceled and then issued again for the
     // same period. The money is real but the books need a human to decide.
     if (!/UNIQUE/i.test(err.message)) throw err;
+    // The same Paystack charge already settled a different invoice: never count it twice.
+    if (/paystack_reference/i.test(err.message)) {
+      await d.sendAdminEmail({
+        subject: `Payment reference reused: ${invoice.invoice_number}`,
+        text: `Paystack reference ${reference} already paid another invoice, so it was NOT applied to ${invoice.invoice_number}. If this was not you testing, someone may be trying to reuse a payment. Check Paystack.`,
+      });
+      return { justPaid: false, applied: null, conflict: true };
+    }
     await d.sendAdminEmail({
       subject: `Payment needs attention: ${invoice.invoice_number}`,
       text: `${money(invoice.amount)} ${invoice.currency} arrived (reference ${reference}) for ${invoice.invoice_number}, which was canceled and replaced by a newer invoice for the same period. Please check Paystack and sort out which invoice it belongs to.`,

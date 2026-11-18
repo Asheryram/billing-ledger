@@ -32,7 +32,7 @@ const INVOICE_PREFIX = process.env.INVOICE_PREFIX || 'SAGEINV';
 // A database already at this version skips migrate() entirely, which matters on a
 // serverless host: each cold start used to run every statement below, one network round
 // trip each, and took long enough that client apps gave up waiting for their licence.
-const SCHEMA_VERSION = '2026-11-08.1';
+const SCHEMA_VERSION = '2026-11-18.1';
 
 async function init() {
   // A local file is shared with scripts and the daily job: wait a moment for a lock
@@ -407,6 +407,30 @@ async function migrate() {
     ON invoices(subscription_id, period_start)
     WHERE subscription_id IS NOT NULL AND status != 'canceled'
   `);
+
+  // One Paystack charge settles at most one invoice. Bundle charges are the exception by
+  // design (one reference shared by every invoice in it), and the app's own MANUAL-, PART-,
+  // CREDIT- and WAIVED- markers are not Paystack charges, so all of those are left out.
+  // Like the client email index, a database that already breaks this rule logs it rather
+  // than refusing to start: a billing app that is down helps nobody.
+  try {
+    await client.execute(`
+      CREATE UNIQUE INDEX IF NOT EXISTS idx_invoices_paystack_reference
+      ON invoices(paystack_reference)
+      WHERE paystack_reference IS NOT NULL
+        AND paystack_reference NOT GLOB 'BUNDLE-*'
+        AND paystack_reference NOT GLOB 'MANUAL-*'
+        AND paystack_reference NOT GLOB 'PART-*'
+        AND paystack_reference NOT GLOB 'CREDIT-*'
+        AND paystack_reference NOT GLOB 'WAIVED-*'
+    `);
+  } catch (err) {
+    console.error(
+      'Could not enforce one invoice per Paystack reference: two invoices already share one.',
+      'Run: SELECT paystack_reference, COUNT(*) FROM invoices GROUP BY 1 HAVING COUNT(*) > 1;',
+      err.message
+    );
+  }
 
   // Every amount received against an invoice, part payments included: the history behind amount_paid.
   await client.execute(`
