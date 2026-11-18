@@ -37,7 +37,7 @@ working for, what for, whether they've paid, and where your money stands.
 
 ## 1. Local setup
 
-Requires Node.js 18 or newer.
+Requires Node.js 22 or newer (the test script relies on `node --test` glob support).
 
 ```bash
 npm install
@@ -134,6 +134,13 @@ will start flowing to your actual Paystack balance.
 Tracks what each client owes for the app you run for them, invoices them on a
 schedule, chases them politely, and tells their app when to limit itself. The
 rules are small enough to read in one sitting (`src/licensing/stage.js`).
+
+### Knowing the daily job actually ran
+
+The admin screens warn when the daily job has not run, but only if you open them, and
+not at all if the whole app is down. Set `HEALTHCHECK_URL` to a heartbeat check (a free
+[healthchecks.io](https://healthchecks.io) check works: daily, 06:00 UTC, 1 hour grace)
+and you get an email when the ping stops arriving. Runs with problems ping `/fail`.
 
 ### The stages
 

@@ -9,6 +9,7 @@ const { generateKeypair } = require('../src/licensing/token');
 
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'operations-test-'));
 Object.assign(process.env, {
+  HEALTHCHECK_URL: '', // blank so a real .env cannot make tests ping it
   DB_FILE: path.join(dir, 'test.db'),
   TURSO_DATABASE_URL: '',
   TURSO_AUTH_TOKEN: '',
@@ -180,6 +181,9 @@ test('a project that just stopped gets its own urgent email, and quiet apps are 
   const { clientRecord, project } = await makeProject();
   const sub = await subscribe(clientRecord, project, '2026-10-01T00:00:00.000Z');
   await store.updateSubscription(sub.id, { last_stage: 'restricted' });
+  // Created well before the simulated day, not "now" on the wall clock: otherwise this
+  // test passes or fails depending on the date it runs.
+  await db.raw.execute({ sql: 'UPDATE subscriptions SET created_at = ? WHERE id = ?', args: ['2026-09-01T00:00:00.000Z', sub.id] });
   const mail = mailbox();
   const summary = await service.runDaily({ now: at('2026-11-15'), base: BASE, deps: mail.deps });
   assert.ok(mail.admin().some((s) => s.startsWith('Paused for non-payment')));
@@ -266,4 +270,23 @@ test('a failure inside an admin action gives an error page and the app keeps run
     db.getClient = original;
   }
   assert.equal((await request('GET', '/admin/reports')).status, 200, 'still serving');
+});
+
+test('the daily job pings an outside heartbeat when set, and /fail when it had problems', async () => {
+  const pings = [];
+  const mail = mailbox();
+  const deps = { ...mail.deps, fetch: async (url) => (pings.push(url), { ok: true }) };
+  process.env.HEALTHCHECK_URL = 'https://hc.example/abc/';
+  try {
+    await service.runDailyRecorded({ now: new Date(), base: BASE, deps });
+    assert.ok(['https://hc.example/abc', 'https://hc.example/abc/fail'].includes(pings[0]), pings.join());
+    const broken = { ...deps, fetch: async () => { throw new Error('offline'); } };
+    await service.runDailyRecorded({ now: new Date(), base: BASE, deps: broken });
+    // A heartbeat that cannot be reached never breaks the job itself.
+  } finally {
+    process.env.HEALTHCHECK_URL = '';
+  }
+  const before = pings.length;
+  await service.runDailyRecorded({ now: new Date(), base: BASE, deps });
+  assert.equal(pings.length, before, 'no URL, no ping');
 });

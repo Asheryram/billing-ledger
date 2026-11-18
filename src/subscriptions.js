@@ -522,6 +522,14 @@ async function recordPayment(invoice, reference, { base, via = 'paystack', note,
     // A payment for an invoice that was canceled and then issued again for the
     // same period. The money is real but the books need a human to decide.
     if (!/UNIQUE/i.test(err.message)) throw err;
+    // The same Paystack charge already settled a different invoice: never count it twice.
+    if (/paystack_reference/i.test(err.message)) {
+      await d.sendAdminEmail({
+        subject: `Payment reference reused: ${invoice.invoice_number}`,
+        text: `Paystack reference ${reference} already paid another invoice, so it was NOT applied to ${invoice.invoice_number}. If this was not you testing, someone may be trying to reuse a payment. Check Paystack.`,
+      });
+      return { justPaid: false, applied: null, conflict: true };
+    }
     await d.sendAdminEmail({
       subject: `Payment needs attention: ${invoice.invoice_number}`,
       text: `${money(invoice.amount)} ${invoice.currency} arrived (reference ${reference}) for ${invoice.invoice_number}, which was canceled and replaced by a newer invoice for the same period. Please check Paystack and sort out which invoice it belongs to.`,
@@ -1052,10 +1060,28 @@ async function runDailyRecorded(options = {}) {
   try {
     const summary = await runDaily(options);
     await db.finishJobRun(runId, { ok: summary.errors.length === 0, summary, error: summary.errors.join('; ') || null });
+    await pingHeartbeat(summary.errors.length === 0, options.deps);
     return summary;
   } catch (err) {
     await db.finishJobRun(runId, { ok: false, error: err.message });
+    await pingHeartbeat(false, options.deps);
     throw err;
+  }
+}
+
+// An outside check that the daily job ran. The job's own health warning lives inside
+// the app, so it cannot tell you the app or its scheduler stopped altogether; a
+// heartbeat service (healthchecks.io, Better Stack, Cronitor...) alerts when the ping
+// does not arrive. Set HEALTHCHECK_URL to the check's ping URL; a run with problems pings
+// HEALTHCHECK_URL + "/fail", the convention those services share. Never fails the job.
+async function pingHeartbeat(ok, deps = {}) {
+  const url = (process.env.HEALTHCHECK_URL || '').trim().replace(/\/$/, '');
+  if (!url) return;
+  const doFetch = deps.fetch || fetch;
+  try {
+    await doFetch(ok ? url : `${url}/fail`, { method: 'POST', signal: AbortSignal.timeout(5000) });
+  } catch (err) {
+    console.error('Heartbeat ping failed:', err.message);
   }
 }
 
