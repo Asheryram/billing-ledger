@@ -3,7 +3,7 @@ name: CI
 on:
   pull_request:
   push:
-    branches: [main]
+    branches: [master]
 
 # Read-only token: this workflow never needs to write to the repo.
 permissions:
