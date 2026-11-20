@@ -41,14 +41,14 @@
         <div class="dashboard-grid">
           <a class="dashboard-card" href="/admin/invoices">
             <div class="dashboard-card-label">Invoicing</div>
-            <div class="dashboard-card-stat"><%= money(invoiceStats.total_outstanding) %> <%= currency %></div>
+            <div class="dashboard-card-stat"><%= money(invoiceStats.total_outstanding) %> <span class="stat-unit"><%= currency %></span></div>
             <div class="dashboard-card-sub">outstanding · <%= clientCount %> client<%= clientCount === 1 ? '' : 's' %></div>
             <div class="dashboard-card-cta">Open Invoicing &rarr;</div>
           </a>
 
           <a class="dashboard-card" href="/admin/transactions">
             <div class="dashboard-card-label">Transactions</div>
-            <div class="dashboard-card-stat"><%= money(transactionStats.net) %> <%= currency %></div>
+            <div class="dashboard-card-stat"><%= money(transactionStats.net) %> <span class="stat-unit"><%= currency %></span></div>
             <div class="dashboard-card-sub">net position</div>
             <%# Daily net as bars around a zero line: money in above, money out below. A
                 single line drawn across mostly-empty days was too faint to read. %>
@@ -72,7 +72,7 @@
             <div class="dashboard-card-cta">Open Transactions &rarr;</div>
           </a>
 
-          <a class="dashboard-card" href="/admin/subscriptions">
+          <a class="dashboard-card" href="/admin/subscriptions<%= subscriptionStats.attention > 0 ? '?stage=attention' : '' %>">
             <div class="dashboard-card-label">Subscriptions</div>
             <% if (subscriptionStats.total === 0) { %>
               <div class="dashboard-card-stat">None yet</div>

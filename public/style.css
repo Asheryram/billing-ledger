@@ -1035,3 +1035,54 @@ tr[data-href]:hover .row-link { color: var(--accent); }
   .stat-card .stat-value { font-size: 1.1rem; white-space: nowrap; }
 }
 h1 + .create-panel, .subtitle + .create-panel { margin-top: 16px; }
+
+/* Big figures: the currency is a quiet suffix and the number never breaks. */
+.dashboard-card-stat { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: clamp(1.5rem, 2.4vw, 2.1rem); }
+
+/* Any stat row wraps on a phone instead of pushing the page sideways. */
+@media (max-width: 600px) {
+  .stat-row { flex-wrap: wrap; gap: 12px 20px; }
+  .stat-row .stat { flex: 1 1 40%; min-width: 0; }
+  .stat-row .stat-value { font-size: 1.1rem; }
+}
+
+/* Shown only inside the phone layout. */
+.mobile-only { display: none; }
+
+/* ── Subscriptions: state tiles double as filters ───────────────── */
+.filter-tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 10px; margin-bottom: 20px; }
+.filter-tile {
+  display: flex; flex-direction: column; gap: 4px; padding: 14px 16px;
+  background: var(--card); border: 1px solid var(--border); border-radius: var(--radius);
+  color: var(--text); text-decoration: none; transition: border-color 0.15s ease, background-color 0.15s ease;
+}
+a.filter-tile:hover { border-color: var(--muted-light); }
+.filter-tile.active { border-color: var(--accent); background: var(--accent-light); }
+.filter-tile.static { background: transparent; border-style: dashed; }
+.filter-tile-label { font-size: 0.7rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.04em; color: var(--muted); }
+.filter-tile-value { font-size: 1.35rem; font-weight: 700; white-space: nowrap; }
+.tone-warn .filter-tile-value { color: var(--pending-text); }
+.tone-orange .filter-tile-value { color: #fb923c; }
+.tone-danger .filter-tile-value { color: var(--danger-text); }
+.filter-bar h2 { display: flex; align-items: baseline; gap: 8px; }
+
+@media (max-width: 640px) {
+  .filter-tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .table-wrap .sub-table tr {
+    display: grid; grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: "app amount" "status through";
+    gap: 4px 12px; padding: 14px 0;
+  }
+  .table-wrap .sub-table td { display: block; padding: 0; text-align: left; }
+  .table-wrap .sub-table td::before { content: none !important; }
+  .sub-table .cell-app { grid-area: app; }
+  .sub-table .cell-amount { grid-area: amount; text-align: right; font-weight: 600; }
+  .sub-table .cell-status { grid-area: status; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .sub-table .cell-status .cell-sub { margin: 0; }
+  .sub-table .cell-through { grid-area: through; text-align: right; color: var(--muted); font-size: 0.8rem; }
+  .sub-table .cell-actions { display: none !important; }
+  /* Check-in only shows on a phone when it is a warning (an app gone quiet). */
+  .sub-table .cell-seen { grid-column: 1 / -1; }
+  .sub-table .cell-seen:not(:has(.badge)) { display: none; }
+  .sub-table .cell-seen .badge::before { content: 'Last check-in '; }
+  .mobile-only { display: inline; }
+}

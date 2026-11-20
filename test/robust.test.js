@@ -36,7 +36,7 @@ const db = require('../src/db');
 const store = require('../src/subscriptionStore');
 const service = require('../src/subscriptions');
 const { baseUrl } = require('../src/baseUrl');
-const { addIntervalOnDay } = require('../src/licensing/time');
+const { addIntervalOnDay, addMonths } = require('../src/licensing/time');
 const paystack = require('../src/paystack');
 
 const BASE = 'https://billing.test';
@@ -154,8 +154,10 @@ test('a payment recorded by hand can be dated the day it arrived, inside grace, 
   await owner('POST', `/admin/invoices/${invoice.id}/mark-paid`, { note: 'bank', receivedOn: day(-15) });
   const paid = await db.getInvoice(invoice.id);
   assert.equal(paid.paid_at.slice(0, 10), day(-15));
-  const expected = new Date(dueOn);
-  expected.setUTCMonth(expected.getUTCMonth() + 1);
+  // One month on from the old due date, clamped to the end of a shorter month (31 Oct
+  // gives 30 Nov), the rule addMonths has its own test for. A plain setUTCMonth would
+  // roll 31 Oct over to 1 Dec, which made this test fail late in some months.
+  const expected = addMonths(dueOn, 1);
   assert.equal((await store.getSubscription(sub.id)).paid_through.slice(0, 10), expected.toISOString().slice(0, 10));
 
   const other = await setup(10000, dueOn);
@@ -408,4 +410,62 @@ test('the database refuses to settle two invoices with one Paystack charge', asy
   assert.equal(b.justPaid, false);
   assert.equal((await db.getInvoice(second.id)).status, 'pending');
   assert.ok(mail.sent.some((m) => /reference reused/i.test(m.subject)), 'the admin is told');
+});
+
+test('dates are shown as "1 Dec 2026", from the stored day whatever the time zone', () => {
+  const { fmtDate } = require('../src/format');
+  assert.equal(fmtDate('2026-12-01T00:00:00.000Z'), '1 Dec 2026');
+  assert.equal(fmtDate('2026-11-24T23:30:00.000Z'), '24 Nov 2026');
+  assert.equal(fmtDate(new Date('2026-02-28T12:00:00Z')), '28 Feb 2026');
+  assert.equal(fmtDate('2026-03-05'), '5 Mar 2026');
+  assert.equal(fmtDate(null), '—');
+  assert.equal(fmtDate('not a date'), '—');
+});
+
+test('the subscription list filters by state and by search', async () => {
+  const day = (o) => `${new Date(Date.now() + o * 86400000).toISOString().slice(0, 10)}T00:00:00.000Z`;
+  const late = await setup(10000, day(-45));
+  const fine = await setup(10000, day(40));
+  const lateName = (await db.getClient(late.sub.client_id))?.name || `Adwoa ${counter - 1}`;
+  const html = async (url) => (await owner('GET', url)).text();
+
+  const attention = await html('/admin/subscriptions?stage=attention');
+  assert.match(attention, new RegExp(late.sub.id));
+  assert.doesNotMatch(attention, new RegExp(fine.sub.id), 'a paid-up app is not in "needs attention"');
+
+  const active = await html('/admin/subscriptions?stage=active');
+  assert.match(active, new RegExp(fine.sub.id));
+  assert.doesNotMatch(active, new RegExp(late.sub.id));
+
+  const searched = await html(`/admin/subscriptions?q=${encodeURIComponent(lateName)}`);
+  assert.match(searched, new RegExp(late.sub.id));
+  assert.doesNotMatch(searched, new RegExp(fine.sub.id));
+
+  const unknown = await html('/admin/subscriptions?stage=%3Cb%3Einjected%3C%2Fb%3E');
+  assert.match(unknown, new RegExp(fine.sub.id), 'an unknown filter shows everything');
+  assert.ok(!unknown.includes('<b>injected</b>'), 'the filter value is never echoed as markup');
+});
+
+test('every section is in the menu on every admin page', async () => {
+  for (const page of ['/admin', '/admin/invoices', '/admin/transactions', '/admin/account']) {
+    const body = await (await owner('GET', page)).text();
+    for (const href of ['/admin/invoices', '/admin/clients', '/admin/subscriptions', '/admin/transactions', '/admin/running-costs', '/admin/reports', '/admin/audit']) {
+      assert.ok(body.includes(`href="${href}"`), `${page} links to ${href}`);
+    }
+  }
+});
+
+test('every page template closes each block element it opens', () => {
+  // A stray or missing </div> silently pulls a page out of its layout column; count them.
+  const dir = path.join(__dirname, '..', 'views');
+  const files = [...fs.readdirSync(dir).map((f) => path.join(dir, f)), ...fs.readdirSync(path.join(dir, 'partials')).map((f) => path.join(dir, 'partials', f))]
+    .filter((f) => f.endsWith('.ejs'));
+  for (const file of files) {
+    const text = fs.readFileSync(file, 'utf8');
+    for (const tag of ['div', 'details', 'form', 'table', 'main', 'aside', 'nav']) {
+      const opened = (text.match(new RegExp(`<${tag}\\b`, 'g')) || []).length;
+      const closed = (text.match(new RegExp(`</${tag}>`, 'g')) || []).length;
+      assert.equal(opened, closed, `${path.basename(file)}: ${opened} <${tag}> but ${closed} </${tag}>`);
+    }
+  }
 });
