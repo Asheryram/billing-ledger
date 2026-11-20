@@ -50,7 +50,7 @@
                     <tr>
                       <td><a href="/admin/subscriptions/<%= sub.id %>"><%= sub.plan_name %></a></td>
                       <td><%= money(sub.amount) %> <%= sub.currency %> <%= intervalLabel(sub.billing_interval) %><%= Number(sub.discount_percent) ? `, ${sub.discount_percent}% off` : '' %></td>
-                      <td><%= sub.paid_through.slice(0, 10) %></td>
+                      <td><%= fmtDate(sub.paid_through) %></td>
                       <td><span class="badge stage-<%= view.stageClass %>"><%= view.label %></span></td>
                     </tr>
                   <% }) %>
@@ -72,12 +72,12 @@
                   <% invoices.forEach(inv => { %>
                     <tr>
                       <td><%= inv.invoice_number %></td>
-                      <td><%= String(inv.created_at).slice(0, 10) %></td>
+                      <td><%= fmtDate(inv.created_at) %></td>
                       <td><%= inv.description %></td>
                       <td>
                         <%= money(inv.amount) %> <%= inv.currency %>
-                        <% if (inv.status === 'pending' && Number(inv.amount_paid) > 0) { %><div class="muted" style="font-size:0.8rem"><%= money(inv.amount_paid) %> paid</div><% } %>
-                        <% if (Number(inv.refunded_amount) > 0) { %><div class="muted" style="font-size:0.8rem"><%= money(inv.refunded_amount) %> refunded</div><% } %>
+                        <% if (inv.status === 'pending' && Number(inv.amount_paid) > 0) { %><div class="muted text-xs"><%= money(inv.amount_paid) %> paid</div><% } %>
+                        <% if (Number(inv.refunded_amount) > 0) { %><div class="muted text-xs"><%= money(inv.refunded_amount) %> refunded</div><% } %>
                       </td>
                       <td><%= inv.waived_reason ? 'waived' : inv.status %></td>
                     </tr>
@@ -99,7 +99,7 @@
                 <tbody>
                   <% payments.forEach(p => { %>
                     <tr>
-                      <td><%= String(p.paid_at).slice(0, 10) %></td>
+                      <td><%= fmtDate(p.paid_at) %></td>
                       <td><%= p.invoice_number %></td>
                       <td><%= money(p.amount) %></td>
                       <td><%= { paystack: 'Paystack', manual: 'Recorded by hand', part: 'Part payment', credit: 'Account credit' }[p.via] || p.via %><% if (p.note) { %> <span class="muted">(<%= p.note %>)</span><% } %></td>

@@ -23,7 +23,7 @@
                 <tbody>
                   <% entries.forEach(e => { %>
                     <tr>
-                      <td style="white-space:nowrap"><%= String(e.at).slice(0, 19).replace('T', ' ') %></td>
+                      <td class="nowrap"><%= String(e.at).slice(0, 19).replace('T', ' ') %></td>
                       <td><%= e.actor %></td>
                       <td class="muted"><%= e.ip || '' %></td>
                       <td><code><%= e.path %></code></td>

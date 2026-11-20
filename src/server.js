@@ -56,6 +56,7 @@ app.locals.intervalLabel = (interval) => require('./licensing/time').INTERVAL_LA
 app.locals.currencies = () => db.supportedCurrencies();
 app.locals.money = (amountInSmallestUnit) =>
   (amountInSmallestUnit / 100).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+app.locals.fmtDate = require('./format').fmtDate;
 
 // Must be registered before the body parsers below — it needs the raw
 // request body to verify Paystack's webhook signature.

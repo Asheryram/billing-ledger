@@ -41,35 +41,38 @@
         <div class="dashboard-grid">
           <a class="dashboard-card" href="/admin/invoices">
             <div class="dashboard-card-label">Invoicing</div>
-            <div class="dashboard-card-stat"><%= money(invoiceStats.total_outstanding) %> <%= currency %></div>
+            <div class="dashboard-card-stat"><%= money(invoiceStats.total_outstanding) %> <span class="stat-unit"><%= currency %></span></div>
             <div class="dashboard-card-sub">outstanding · <%= clientCount %> client<%= clientCount === 1 ? '' : 's' %></div>
             <div class="dashboard-card-cta">Open Invoicing &rarr;</div>
           </a>
 
           <a class="dashboard-card" href="/admin/transactions">
             <div class="dashboard-card-label">Transactions</div>
-            <div class="dashboard-card-stat"><%= money(transactionStats.net) %> <%= currency %></div>
+            <div class="dashboard-card-stat"><%= money(transactionStats.net) %> <span class="stat-unit"><%= currency %></span></div>
             <div class="dashboard-card-sub">net position</div>
-            <% const w = 140, h = 34;
-               const values = trend.map(p => p.net);
-               const max = Math.max(...values, 0);
-               const min = Math.min(...values, 0);
-               const range = (max - min) || 1;
-               const points = trend.map((p, i) => {
-                 const x = (i / (trend.length - 1)) * w;
-                 const y = h - ((p.net - min) / range) * h;
-                 return `${x.toFixed(1)},${y.toFixed(1)}`;
-               }).join(' '); %>
-            <div class="stat-trend">
-              <svg width="<%= w %>" height="<%= h %>" viewBox="0 0 <%= w %> <%= h %>">
-                <polyline points="<%= points %>" fill="none" style="stroke:var(--accent)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
-              </svg>
-            </div>
-            <div class="dashboard-card-sub" style="margin-bottom:0">last 14 days, daily net</div>
+            <%# Daily net as bars around a zero line: money in above, money out below. A
+                single line drawn across mostly-empty days was too faint to read. %>
+            <% const nets = trend.map(p => Number(p.net) || 0);
+               const peak = Math.max(...nets.map(Math.abs), 0);
+               const moved = peak > 0;
+               const anyOut = nets.some(v => v < 0); %>
+            <% if (moved) { %>
+              <div class="trend-bars<%= anyOut ? '' : ' no-out' %>" role="img" aria-label="Daily net over the last 14 days">
+                <% trend.forEach(p => { const v = Number(p.net) || 0; const pct = Math.max(v ? 6 : 0, Math.round(Math.abs(v) / peak * 100)); %>
+                  <span class="trend-day" title="<%= fmtDate(p.date) %>: <%= v < 0 ? '−' : '' %><%= money(Math.abs(v)) %>">
+                    <span class="trend-up"><% if (v > 0) { %><i style="height:<%= pct %>%"></i><% } %></span>
+                    <span class="trend-down"><% if (v < 0) { %><i style="height:<%= pct %>%"></i><% } %></span>
+                  </span>
+                <% }) %>
+              </div>
+              <div class="dashboard-card-sub">last 14 days, daily net</div>
+            <% } else { %>
+              <div class="dashboard-card-sub">nothing moved in the last 14 days</div>
+            <% } %>
             <div class="dashboard-card-cta">Open Transactions &rarr;</div>
           </a>
 
-          <a class="dashboard-card" href="/admin/subscriptions">
+          <a class="dashboard-card" href="/admin/subscriptions<%= subscriptionStats.attention > 0 ? '?stage=attention' : '' %>">
             <div class="dashboard-card-label">Subscriptions</div>
             <% if (subscriptionStats.total === 0) { %>
               <div class="dashboard-card-stat">None yet</div>
@@ -119,7 +122,7 @@
                   <div class="activity-row">
                     <div class="activity-row-main">
                       <div class="activity-row-title"><%= t.category %><% if (t.party) { %> · <%= t.party %><% } %></div>
-                      <div class="activity-row-sub"><%= t.occurred_at %></div>
+                      <div class="activity-row-sub"><%= fmtDate(t.occurred_at) %></div>
                     </div>
                     <div class="activity-row-amount <%= t.type === 'income' ? 'amount-income' : 'amount-expense' %>">
                       <%= t.type === 'income' ? '+' : '-' %><%= money(t.amount) %>

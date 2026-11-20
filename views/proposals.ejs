@@ -31,8 +31,8 @@
                 <div class="project-row-head">
                   <div class="project-row-title"><%= p.name %></div>
                   <div class="project-row-meta">
-                    <span class="muted" style="font-size:0.85rem"><%= p.email %></span>
-                    <span class="muted" style="font-size:0.8rem"><%= new Date(p.created_at).toLocaleDateString() %></span>
+                    <span class="muted text-sm"><%= p.email %></span>
+                    <span class="muted text-xs"><%= fmtDate(p.created_at) %></span>
                   </div>
                 </div>
                 <p style="white-space:pre-wrap"><%= p.description %></p>
@@ -52,7 +52,7 @@
                       </form>
                     </div>
                   </details>
-                  <details class="edit-project" style="display:inline-block">
+                  <details class="edit-project inline-block">
                     <summary>Decline</summary>
                     <div class="edit-form">
                       <form method="POST" action="/admin/proposals/<%= p.id %>/decline">

@@ -6,7 +6,8 @@ const { providerBills } = require('./runningCosts');
 const { describe } = require('./subscriptions');
 
 const DAY_MS = 24 * 60 * 60 * 1000;
-const isoDay = (value) => new Date(value).toISOString().slice(0, 10);
+const { fmtDate } = require('./format');
+const isoDay = (value) => fmtDate(new Date(value));
 const owedOn = (invoice) => Math.max(0, Number(invoice.amount) - (Number(invoice.amount_paid) || 0));
 
 // Each item: urgency (1 now, 2 soon, 3 coming up), title, detail, amount and currency (or

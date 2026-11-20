@@ -55,11 +55,28 @@ async function renderList(req, res, extra = {}) {
     else counts[view.stage] += 1;
     if (!view.exempt && sub.mode !== 'canceled') monthly += monthlyValue(sub);
   }
+  counts.attention = counts.grace + counts.restricted + counts.suspended;
+
+  // Filters narrow the list only; the counts above always describe everything.
+  const STAGES = ['attention', 'active', 'grace', 'restricted', 'suspended', 'exempt'];
+  const stage = STAGES.includes(req.query.stage) ? req.query.stage : '';
+  const q = typeof req.query.q === 'string' ? req.query.q.trim().slice(0, 100) : '';
+  const needle = q.toLowerCase();
+  const shown = rows.filter(({ sub, view }) => {
+    if (stage === 'exempt' && !view.exempt) return false;
+    if (stage === 'attention' && (view.exempt || !['grace', 'restricted', 'suspended'].includes(view.stage))) return false;
+    if (stage && stage !== 'exempt' && stage !== 'attention' && (view.exempt || view.stage !== stage)) return false;
+    if (needle && ![sub.client_name, sub.project_name, sub.plan_name].some((t) => String(t || '').toLowerCase().includes(needle))) return false;
+    return true;
+  });
 
   res.render(
     'subscriptions',
     viewVars({
-      rows,
+      rows: shown,
+      total: rows.length,
+      stage,
+      q,
       clients,
       projects,
       counts,

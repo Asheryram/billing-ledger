@@ -9,7 +9,7 @@
 <body>
   <div class="container">
     <div class="top-nav" style="justify-content:space-between;align-items:center">
-      <p class="brand-mark" style="margin:0"><%= businessName %></p>
+      <p class="brand-mark m-0"><%= businessName %></p>
       <form method="POST" action="/portal/logout">
         <button type="submit" class="btn-secondary btn-sm">Log out</button>
       </form>
@@ -32,9 +32,9 @@
               <% if (view.exempt) { %>
                 Nothing to pay at the moment.
               <% } else if (view.stage === 'active') { %>
-                Paid through <%= sub.paid_through.slice(0, 10) %>. Renews at <%= money(price) %> <%= sub.currency %><%= sub.next_amount && price !== Number(sub.next_amount) ? `, then ${money(sub.next_amount)} from ${sub.next_amount_from.slice(0, 10)}` : '' %>.
+                Paid through <%= fmtDate(sub.paid_through) %>. Renews at <%= money(price) %> <%= sub.currency %><%= sub.next_amount && price !== Number(sub.next_amount) ? `, then ${money(sub.next_amount)} from ${fmtDate(sub.next_amount_from)}` : '' %>.
               <% } else { %>
-                Payment was due on <%= view.dueAt.slice(0, 10) %>. <%= view.label %>.
+                Payment was due on <%= fmtDate(view.dueAt) %>. <%= view.label %>.
               <% } %>
               <% if (sub.open_invoice_id) { %>
                 <a href="/pay/<%= sub.open_invoice_id %>" class="btn btn-sm" style="margin-left:8px">Pay now</a>
@@ -56,7 +56,7 @@
               <div class="project-row-title"><%= p.name %></div>
               <div class="project-row-meta">
                 <span class="status-pill status-<%= p.status %>"><%= p.status.replace('_', ' ') %></span>
-                <% if (p.link) { %><a href="<%= p.link %>" target="_blank" rel="noopener" class="muted" style="font-size:0.85rem">Open link &#8599;</a><% } %>
+                <% if (p.link) { %><a href="<%= p.link %>" target="_blank" rel="noopener" class="muted text-sm">Open link &#8599;</a><% } %>
               </div>
             </div>
           </div>
@@ -90,11 +90,11 @@
               <tr>
                 <td><%= inv.invoice_number %></td>
                 <td><%= inv.description || '—' %></td>
-                <td><%= inv.due_date ? String(inv.due_date).slice(0, 10) : '' %></td>
+                <td><%= inv.due_date ? fmtDate(inv.due_date) : '' %></td>
                 <td>
                   <%= money(inv.status === 'pending' ? inv.amount - (Number(inv.amount_paid) || 0) : inv.amount) %> <%= inv.currency %>
-                  <% if (inv.status === 'pending' && Number(inv.amount_paid) > 0) { %><div class="muted" style="font-size:0.8rem">still owed, of <%= money(inv.amount) %>; <%= money(inv.amount_paid) %> paid</div><% } %>
-                  <% if (Number(inv.refunded_amount) > 0) { %><div class="muted" style="font-size:0.8rem"><%= money(inv.refunded_amount) %> refunded</div><% } %>
+                  <% if (inv.status === 'pending' && Number(inv.amount_paid) > 0) { %><div class="muted text-xs">still owed, of <%= money(inv.amount) %>; <%= money(inv.amount_paid) %> paid</div><% } %>
+                  <% if (Number(inv.refunded_amount) > 0) { %><div class="muted text-xs"><%= money(inv.refunded_amount) %> refunded</div><% } %>
                 </td>
                 <td>
                   <% if (inv.status === 'paid') { %>

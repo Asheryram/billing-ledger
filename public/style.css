@@ -57,7 +57,10 @@ a { color: var(--accent); }
   top: 0;
   height: 100vh;
   border-right: 1px solid var(--border);
+  z-index: 20;
 }
+
+.sidebar-top { display: flex; align-items: center; justify-content: space-between; }
 
 .sidebar-brand {
   display: block;
@@ -67,23 +70,35 @@ a { color: var(--accent); }
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   letter-spacing: 0.01em;
   text-decoration: none;
-  padding: 8px 12px 26px;
+  padding: 8px 12px 22px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .sidebar-brand::before { content: '> '; color: var(--accent); }
 
-.sidebar-nav {
+.sidebar-toggle { display: none; }
+
+/* The menu scrolls on its own, so a short laptop screen never hides Log out. */
+.sidebar-menu {
   display: flex;
   flex-direction: column;
-  gap: 2px;
   flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  margin: 0 -6px;
+  padding: 0 6px;
 }
+
+.sidebar-nav { display: flex; flex-direction: column; gap: 2px; }
+.sidebar-nav-bottom { margin-top: auto; padding-top: 16px; }
 
 .sidebar-nav a {
   display: flex;
   align-items: center;
   gap: 10px;
-  padding: 9px 12px;
+  padding: 8px 12px;
   border-radius: 8px;
   color: #9ca3af;
   text-decoration: none;
@@ -95,6 +110,7 @@ a { color: var(--accent); }
 .sidebar-nav a svg { width: 18px; height: 18px; flex-shrink: 0; }
 .sidebar-nav a:hover { background: rgba(255, 255, 255, 0.07); color: #fff; }
 .sidebar-nav a.active { background: var(--accent); color: #fff; }
+.sidebar-actor { color: var(--muted-light); font-weight: 500; font-size: 0.78rem; }
 
 .sidebar-group-label {
   font-size: 0.68rem;
@@ -102,12 +118,12 @@ a { color: var(--accent); }
   text-transform: uppercase;
   letter-spacing: 0.05em;
   color: #6b7280;
-  padding: 14px 12px 4px;
+  padding: 16px 12px 4px;
 }
 
 .sidebar-logout {
-  margin-top: auto;
-  padding-top: 12px;
+  margin-top: 8px;
+  padding-top: 8px;
   border-top: 1px solid rgba(255, 255, 255, 0.08);
 }
 
@@ -119,12 +135,13 @@ a { color: var(--accent); }
   background: none;
   border: none;
   color: #9ca3af;
-  padding: 9px 12px;
+  padding: 8px 12px;
   border-radius: 8px;
   font-size: 0.88rem;
   font-weight: 600;
   cursor: pointer;
   text-align: left;
+  justify-content: flex-start;
   font-family: inherit;
 }
 
@@ -136,31 +153,42 @@ a { color: var(--accent); }
   min-width: 0;
 }
 
+/* Phones and small tablets: a slim top bar; the menu button opens every section. */
 @media (max-width: 768px) {
   .app-shell { flex-direction: column; min-height: 0; }
   .sidebar {
     width: 100%;
     height: auto;
-    position: static;
-    flex-direction: row;
-    align-items: center;
-    padding: 10px 14px;
-    overflow-x: auto;
-    gap: 4px;
+    padding: 8px 12px;
+    border-right: none;
+    border-bottom: 1px solid var(--border);
   }
-  .sidebar-brand { padding: 6px 14px 6px 0; flex-shrink: 0; }
-  .sidebar-nav { flex-direction: row; flex: none; align-items: center; }
-  .sidebar-nav a { white-space: nowrap; }
-  .sidebar-group-label { display: none; }
-  .sidebar-logout {
-    margin-top: 0;
-    margin-left: auto;
-    padding-top: 0;
-    border-top: none;
-    border-left: 1px solid rgba(255, 255, 255, 0.08);
-    padding-left: 8px;
-    flex-shrink: 0;
+  .sidebar-brand { padding: 8px 4px; }
+  .sidebar-toggle {
+    display: inline-flex;
+    background: transparent;
+    color: var(--text);
+    border: 1px solid var(--border);
+    padding: 8px;
+    border-radius: 8px;
   }
+  .sidebar-toggle:hover { background: var(--surface); }
+  .sidebar-toggle svg { width: 20px; height: 20px; }
+  .sidebar-menu {
+    display: none;
+    position: absolute;
+    left: 0;
+    right: 0;
+    top: 100%;
+    max-height: calc(100vh - 60px);
+    margin: 0;
+    padding: 8px 12px 12px;
+    background: #0d0f16;
+    border-bottom: 1px solid var(--border);
+    box-shadow: 0 16px 32px rgba(0, 0, 0, 0.5);
+  }
+  .sidebar.open .sidebar-menu { display: flex; }
+  .sidebar-nav a { padding: 11px 12px; font-size: 0.95rem; }
 }
 
 .container {
@@ -886,3 +914,232 @@ body::before {
 
 /* Side-by-side cards start level: the stacked-card gap is for cards one above the other. */
 .two-col > .card { margin-top: 0; }
+
+/* ── Page head, create panel, forms ─────────────────────────────── */
+.page-head { display: flex; align-items: flex-end; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin-bottom: 16px; }
+.page-head h1 { margin: 0; }
+.stat-unit { font-size: 0.8em; font-weight: 600; color: var(--muted); }
+
+/* "New …" forms fold behind a button; the button sits above the list it adds to. */
+.create-panel { margin-bottom: 20px; }
+.create-panel > summary { list-style: none; width: max-content; }
+.create-panel > summary::-webkit-details-marker { display: none; }
+.create-panel > summary svg { width: 16px; height: 16px; }
+.create-panel .when-open { display: none; }
+.create-panel[open] .when-open { display: inline; }
+.create-panel[open] .when-closed { display: none; }
+.create-panel[open] > summary.btn { background: transparent; color: var(--text); border: 1px solid var(--border); margin-bottom: 12px; }
+.create-panel[open] > summary.btn:hover { background: var(--surface); }
+.create-panel[open] > summary svg { transform: rotate(45deg); }
+.create-panel > .card { margin-top: 0; }
+
+.form-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 16px; }
+.form-grid .span-2 { grid-column: 1 / -1; }
+@media (max-width: 600px) { .form-grid { grid-template-columns: 1fr; } }
+
+label.check { display: flex; gap: 10px; align-items: center; font-weight: 500; margin-bottom: 12px; }
+label.check input { width: auto; margin: 0; flex-shrink: 0; accent-color: var(--accent); }
+details.edit-project { margin-bottom: 16px; }
+
+/* ── List tables: whole row opens the record ────────────────────── */
+tr[data-href] { cursor: pointer; }
+.list-table td { vertical-align: top; }
+.list-table th.num, .list-table td.num { text-align: right; }
+.cell-sub { color: var(--muted); font-size: 0.8rem; margin-top: 2px; }
+.row-link { color: var(--text); font-weight: 700; text-decoration: none; white-space: nowrap; }
+tr[data-href]:hover .row-link { color: var(--accent); }
+.quiet-link { color: var(--text); text-decoration: none; font-weight: 500; }
+.quiet-link:hover { color: var(--accent); text-decoration: underline; }
+.cell-status .badge { white-space: nowrap; }
+.cell-actions { width: 1%; }
+.row-actions { display: flex; align-items: center; justify-content: flex-end; gap: 4px; }
+.row-chevron { width: 16px; height: 16px; color: var(--muted-light); margin-left: 4px; }
+
+.btn-icon {
+  display: inline-flex; align-items: center; justify-content: center; position: relative;
+  width: 32px; height: 32px; padding: 0; border-radius: 8px;
+  background: transparent; color: var(--muted); border: 1px solid transparent;
+}
+.btn-icon svg { width: 16px; height: 16px; }
+.btn-icon:hover { background: var(--surface); color: var(--text); border-color: var(--border); }
+.btn-icon.copied { color: var(--success); }
+.btn-icon.copied::after {
+  content: 'Copied'; position: absolute; bottom: calc(100% + 6px); left: 50%; transform: translateX(-50%);
+  background: var(--surface); color: var(--success); border: 1px solid var(--border);
+  font-size: 0.72rem; font-weight: 600; padding: 2px 8px; border-radius: 6px; white-space: nowrap;
+}
+
+/* Phones: an invoice is a short two-line card, not a column of labelled cells. */
+@media (max-width: 640px) {
+  .table-wrap .invoice-table tr {
+    display: grid; grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: "ref amount" "client status" "actions actions";
+    gap: 2px 12px; padding: 14px 0;
+  }
+  .table-wrap .invoice-table td { display: block; padding: 0; text-align: left; }
+  .table-wrap .invoice-table td::before { content: none !important; }
+  .invoice-table .cell-ref { grid-area: ref; }
+  .invoice-table .cell-amount { grid-area: amount; text-align: right; font-weight: 600; }
+  .invoice-table .cell-client { grid-area: client; font-size: 0.82rem; }
+  .invoice-table .cell-client .cell-sub { display: none; }
+  .invoice-table .cell-status { grid-area: status; text-align: right; }
+  .invoice-table .cell-actions { grid-area: actions; width: auto; }
+  .invoice-table .row-actions { justify-content: flex-start; margin-top: 4px; }
+  .invoice-table .row-chevron { display: none; }
+}
+
+/* ── Utilities (used instead of one-off inline styles) ──────────── */
+.sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
+.nowrap { white-space: nowrap; }
+.text-xs { font-size: 0.8rem; }
+.text-sm { font-size: 0.85rem; }
+.text-left { text-align: left; }
+.text-danger { color: var(--danger-text); }
+.inline-block { display: inline-block; }
+.row-center { display: flex; flex-direction: row; gap: 8px; align-items: center; }
+.w-auto { width: auto; }
+.w-full { width: 100%; }
+.m-0 { margin: 0; }
+.mt-0 { margin-top: 0; }
+.mt-4 { margin-top: 4px; }
+.mt-8 { margin-top: 8px; }
+.mt-16 { margin-top: 16px; }
+.mb-0 { margin-bottom: 0; }
+.mb-10 { margin-bottom: 10px; }
+.mb-12 { margin-bottom: 12px; }
+.ml-6 { margin-left: 6px; }
+
+/* Overview: 14-day daily net as bars around a zero line. */
+.trend-bars { display: flex; gap: 3px; height: 48px; margin: 6px 0 8px; }
+.trend-day { flex: 1; display: flex; flex-direction: column; }
+.trend-up, .trend-down { flex: 1; display: flex; }
+.trend-up { align-items: flex-end; border-bottom: 1px solid var(--border); }
+.trend-down { align-items: flex-start; }
+.trend-up i, .trend-down i { display: block; width: 100%; border-radius: 2px; }
+.trend-up i { background: var(--success); }
+.trend-down i { background: var(--danger); }
+
+/* Actions that cannot be undone sit apart, clearly marked, below everyday work. */
+.danger-zone { border-color: rgba(248, 113, 113, 0.35); margin-top: 40px; position: relative; }
+.danger-zone::before {
+  content: 'Cannot be undone'; position: absolute; top: -10px; left: 20px; padding: 0 8px;
+  background: var(--bg); color: var(--danger-text); font-size: 0.7rem; font-weight: 700;
+  text-transform: uppercase; letter-spacing: 0.05em;
+}
+.danger-zone h2 { color: var(--danger-text); }
+.trend-bars.no-out { height: 36px; }
+.trend-bars.no-out .trend-down { display: none; }
+
+@media (max-width: 600px) {
+  .stat-card .stat-row { flex-wrap: wrap; gap: 12px 20px; }
+  .stat-card .stat { flex: 1 1 40%; }
+  .stat-card .stat-value { font-size: 1.1rem; white-space: nowrap; }
+}
+h1 + .create-panel, .subtitle + .create-panel { margin-top: 16px; }
+
+/* Big figures: the currency is a quiet suffix and the number never breaks. */
+.dashboard-card-stat { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: clamp(1.5rem, 2.4vw, 2.1rem); }
+
+/* Any stat row wraps on a phone instead of pushing the page sideways. */
+@media (max-width: 600px) {
+  .stat-row { flex-wrap: wrap; gap: 12px 20px; }
+  .stat-row .stat { flex: 1 1 40%; min-width: 0; }
+  .stat-row .stat-value { font-size: 1.1rem; }
+}
+
+/* Shown only inside the phone layout. */
+.mobile-only { display: none; }
+
+/* ── Subscriptions: state tiles double as filters ───────────────── */
+.filter-tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 10px; margin-bottom: 20px; }
+.filter-tile {
+  display: flex; flex-direction: column; gap: 4px; padding: 14px 16px;
+  background: var(--card); border: 1px solid var(--border); border-radius: var(--radius);
+  color: var(--text); text-decoration: none; transition: border-color 0.15s ease, background-color 0.15s ease;
+}
+a.filter-tile:hover { border-color: var(--muted-light); }
+.filter-tile.active { border-color: var(--accent); background: var(--accent-light); }
+.filter-tile.static { background: transparent; border-style: dashed; }
+.filter-tile-label { font-size: 0.7rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.04em; color: var(--muted); }
+.filter-tile-value { font-size: 1.35rem; font-weight: 700; white-space: nowrap; }
+.tone-warn .filter-tile-value { color: var(--pending-text); }
+.tone-orange .filter-tile-value { color: #fb923c; }
+.tone-danger .filter-tile-value { color: var(--danger-text); }
+.filter-bar h2 { display: flex; align-items: baseline; gap: 8px; }
+
+@media (max-width: 640px) {
+  .filter-tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .table-wrap .sub-table tr {
+    display: grid; grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: "app amount" "status through";
+    gap: 4px 12px; padding: 14px 0;
+  }
+  .table-wrap .sub-table td { display: block; padding: 0; text-align: left; }
+  .table-wrap .sub-table td::before { content: none !important; }
+  .sub-table .cell-app { grid-area: app; }
+  .sub-table .cell-amount { grid-area: amount; text-align: right; font-weight: 600; }
+  .sub-table .cell-status { grid-area: status; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .sub-table .cell-status .cell-sub { margin: 0; }
+  .sub-table .cell-through { grid-area: through; text-align: right; color: var(--muted); font-size: 0.8rem; }
+  .sub-table .cell-actions { display: none !important; }
+  /* Check-in only shows on a phone when it is a warning (an app gone quiet). */
+  .sub-table .cell-seen { grid-column: 1 / -1; }
+  .sub-table .cell-seen:not(:has(.badge)) { display: none; }
+  .sub-table .cell-seen .badge::before { content: 'Last check-in '; }
+  .mobile-only { display: inline; }
+}
+
+/* ── Sharing a pay link ─────────────────────────────────────────── */
+.share-row { display: flex; flex-wrap: wrap; gap: 8px; margin: 10px 0 14px; }
+.btn-whatsapp { background: #1fa855; color: #fff; }
+.btn-whatsapp:hover { background: #178a45; }
+.btn-whatsapp svg { width: 16px; height: 16px; }
+
+/* Long technical blocks scroll inside themselves instead of stretching the page. */
+.code-block { max-height: 480px; overflow: auto; }
+
+/* Cards side by side: the grid gap is the only space between them. */
+.two-col { margin-bottom: 20px; }
+.two-col > .card { margin-bottom: 0; }
+
+/* ── Phones and touch screens ────────────────────────────────────── */
+/* 16px text in fields stops iOS zooming the page each time a field is tapped. */
+@media (max-width: 768px), (pointer: coarse) {
+  input, select, textarea,
+  label input, label select, label textarea,
+  .search-form input[type="search"], .link-row input { font-size: 16px; }
+}
+
+/* Touch screens: every control is at least 40px tall, the size of a fingertip. */
+@media (pointer: coarse) {
+  button, .btn { min-height: 44px; }
+  .btn-sm { min-height: 40px; padding: 8px 14px; }
+  .btn-icon { width: 40px; height: 40px; min-height: 40px; }
+  input[type="checkbox"], input[type="radio"] { width: 20px !important; height: 20px; flex-shrink: 0; }
+  details.edit-project > summary, details > summary { min-height: 40px; }
+  .top-nav a { padding: 10px 16px; }
+  /* Links inside table cells get a taller hit area without changing how they look. */
+  td a:not(.btn):not(.btn-icon), .detail-list a, .project-row a:not(.btn), .invoice-line a {
+    display: inline-block; padding: 10px 0; margin: -10px 0;
+  }
+  /* A tick box's whole row is the target: the label wraps the box. */
+  label:has(> input[type="checkbox"]), label:has(> input[type="radio"]) { min-height: 40px; display: flex; align-items: center; gap: 10px; }
+}
+
+@media (max-width: 640px) {
+  /* Labelled table cells: the label floats left and the value flows beside it, so a
+     cell holding text plus a note no longer splits into squeezed columns. */
+  .table-wrap td { display: block; text-align: right; overflow-wrap: anywhere; }
+  .table-wrap td[data-label]::before { float: left; margin-right: 12px; max-width: 45%; }
+  .table-wrap td::after { content: ''; display: block; clear: both; }
+  .table-wrap td .tag-auto { display: block; }
+
+  /* Lists of actions (subscription and project settings): full-width rows. */
+  details.edit-project { margin-top: 8px; }
+  details.edit-project > summary { display: flex; width: 100%; padding: 11px 14px; }
+  details.edit-project .edit-form { min-width: 0; }
+
+  /* On an invoice card the whole card opens the invoice; the client name is just text. */
+  .invoice-table .quiet-link { pointer-events: none; }
+
+  .share-row .btn { flex: 1 1 auto; }
+  .code-block { max-height: 320px; }
+}

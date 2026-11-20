@@ -48,7 +48,7 @@
                 <tbody>
                   <% users.forEach(u => { %>
                     <tr>
-                      <td><%= u.name %><div class="muted" style="font-size:0.8rem"><%= u.email %></div></td>
+                      <td><%= u.name %><div class="muted text-xs"><%= u.email %></div></td>
                       <td>
                         <form method="POST" action="/admin/users/<%= u.id %>" style="display:flex;gap:6px">
                           <input type="hidden" name="action" value="role">
@@ -59,17 +59,17 @@
                       <td><%= u.totp_secret ? 'On' : 'Off' %></td>
                       <td><%= u.disabled ? 'Disabled' : 'Active' %></td>
                       <td>
-                        <form method="POST" action="/admin/users/<%= u.id %>" style="display:inline-block">
+                        <form class="inline-block" method="POST" action="/admin/users/<%= u.id %>">
                           <input type="hidden" name="action" value="<%= u.disabled ? 'enable' : 'disable' %>">
                           <button type="submit" class="btn-secondary btn-sm"><%= u.disabled ? 'Enable' : 'Disable' %></button>
                         </form>
                         <% if (u.totp_secret) { %>
-                          <form method="POST" action="/admin/users/<%= u.id %>" style="display:inline-block" onsubmit="return confirm('Reset their two-factor sign-in? They will set it up again.')">
+                          <form class="inline-block" method="POST" action="/admin/users/<%= u.id %>" onsubmit="return confirm('Reset their two-factor sign-in? They will set it up again.')">
                             <input type="hidden" name="action" value="reset-2fa">
                             <button type="submit" class="btn-secondary btn-sm">Reset two-factor</button>
                           </form>
                         <% } %>
-                        <details class="edit-project" style="display:inline-block">
+                        <details class="edit-project inline-block">
                           <summary>New password</summary>
                           <div class="edit-form">
                             <form method="POST" action="/admin/users/<%= u.id %>">
