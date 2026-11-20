@@ -4,6 +4,7 @@
 // bundle's reference as its `last_reference`, and the charge's metadata lists their ids.
 const db = require('./db');
 const { sendAdminEmail } = require('./mailer');
+const paymentFee = require('./paymentFee');
 
 const BUNDLE_PREFIX = 'BUNDLE-';
 const MAX_INVOICES = 20;
@@ -69,7 +70,7 @@ async function settleBundle(reference, data, { base, via = 'paystack', recordPay
   const expected = ours.reduce((sum, invoice) => sum + db.invoiceBalance(invoice), 0);
   const asked = data.requested_amount ?? data.amount;
   const currencyOk = !data.currency || ours.every((invoice) => invoice.currency === data.currency);
-  if (asked !== expected || !currencyOk) {
+  if (!paymentFee.paysExactly(data, expected) || !currencyOk) {
     await sendAdminEmail({
       subject: `A payment for several invoices does not match (${reference})`,
       text:
@@ -80,9 +81,12 @@ async function settleBundle(reference, data, { base, via = 'paystack', recordPay
     return { settled: false, mismatch: true, invoices: ours };
   }
 
-  const fees = shareFees(Number(data.fees) || 0, pending.map((invoice) => db.invoiceBalance(invoice)));
+  const balances = pending.map((invoice) => db.invoiceBalance(invoice));
+  const fees = shareFees(Number(data.fees) || 0, balances);
+  // The online payment fee the client paid, shared out the same way.
+  const collected = shareFees(paymentFee.feeIn(data), balances);
   for (const [index, invoice] of pending.entries()) {
-    await recordPayment(invoice, reference, { base, via, paidAt: data.paid_at, fees: fees[index] });
+    await recordPayment(invoice, reference, { base, via, paidAt: data.paid_at, fees: fees[index], feeCollected: collected[index] });
   }
   return { settled: true, invoices: await Promise.all(ours.map((invoice) => db.getInvoice(invoice.id))) };
 }

@@ -84,14 +84,14 @@
           <div class="card">
             <h2><%= invoice.status === 'pending' ? 'Pay link' : 'Documents' %></h2>
             <% if (invoice.status === 'pending') { %>
-              <p class="muted mt-0 text-sm">Send this to the client by WhatsApp or email. It charges what is still owed.</p>
+              <p class="muted mt-0 text-sm">Send this to the client by WhatsApp or email. It charges what is still owed<% if (paymentFee.feePercent()) { %>, plus the <%= paymentFee.feePercent() %>% online payment fee (<%= money(paymentFee.feeFor(invoice.amount - paidSoFar)) %>)<% } %>.</p>
               <div class="link-row">
                 <input type="text" readonly value="<%= baseUrl %>/pay/<%= invoice.id %>" onclick="this.select()" aria-label="Pay link">
                 <button type="button" class="btn-secondary btn-sm" onclick="copyLink(this)">Copy</button>
               </div>
               <%
                 const payUrl = `${baseUrl}/pay/${invoice.id}`;
-                const shareText = `Hello ${invoice.client_name}, here is ${invoice.invoice_number} for ${money(invoice.amount - paidSoFar)} ${invoice.currency}${invoice.description ? ` (${invoice.description})` : ''}. You can pay here: ${payUrl}`;
+                const shareText = `Hello ${invoice.client_name}, here is ${invoice.invoice_number} for ${money(invoice.amount - paidSoFar)} ${invoice.currency}${invoice.description ? ` (${invoice.description})` : ''}. You can pay here: ${payUrl}${paymentFee.feeNote()}`;
               %>
               <%# Sending from a phone: straight to WhatsApp with the message written, or the
                   phone's own share sheet (shown only where the browser has one). %>

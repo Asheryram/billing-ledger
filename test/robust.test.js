@@ -564,3 +564,108 @@ test('the suggested price keeps the margin you had, from what the provider reall
   assert.equal(service.suggestedPrice({ ...sub, client_pays_provider: 1 }, 54000), null, 'the client pays the provider');
   assert.equal(service.suggestedPrice({ ...sub, provider_cost: 0 }, 54000), null, 'no provider cost');
 });
+
+// ---------------------------------------------------------------- online payment fee
+
+const paymentFee = require('../src/paymentFee');
+const withFee = async (percent, fn) => {
+  process.env.ONLINE_PAYMENT_FEE_PERCENT = String(percent);
+  try {
+    return await fn();
+  } finally {
+    delete process.env.ONLINE_PAYMENT_FEE_PERCENT;
+  }
+};
+const sendWebhook = async (data) => {
+  const raw = JSON.stringify({ event: 'charge.success', data });
+  const sig = crypto.createHmac('sha512', process.env.PAYSTACK_SECRET_KEY).update(raw).digest('hex');
+  return fetch(`${origin}/webhook/paystack`, { method: 'POST', headers: { 'x-paystack-signature': sig, 'content-type': 'application/json' }, body: raw });
+};
+
+test('the online payment fee: 2% on what is owed, off unless set', async () => {
+  assert.equal(paymentFee.feePercent(), 0, 'off by default');
+  assert.equal(paymentFee.feeFor(50000), 0);
+  await withFee(2, () => {
+    assert.equal(paymentFee.feeFor(50000), 1000, '500.00 -> 10.00');
+    assert.equal(paymentFee.feeFor(45050), 901, '450.50 -> 9.01');
+    assert.match(paymentFee.feeNote(), /adds a 2% payment fee/);
+  });
+  assert.equal(paymentFee.feeIn({ metadata: JSON.stringify({ payment_fee: 1000 }) }), 1000, 'metadata may come back as text');
+  assert.equal(paymentFee.feeIn({ metadata: { payment_fee: -5 } }), 0);
+  assert.equal(paymentFee.paysExactly({ amount: 51000, metadata: { payment_fee: 1000 } }, 50000), true);
+  assert.equal(paymentFee.paysExactly({ amount: 51000, metadata: {} }, 50000), false, 'a fee is only accepted if we started the charge with it');
+});
+
+test('paying online starts the charge for the amount plus the fee, and the pay page shows it', async () => {
+  const { clientRecord, project } = await setup();
+  const invoice = await invoiceFor(clientRecord, project, 50000);
+  const original = paystack.initializeTransaction;
+  let started;
+  paystack.initializeTransaction = async (args) => ((started = args), { authorization_url: 'https://checkout.paystack.test/x' });
+  try {
+    await withFee(2, async () => {
+      const page = await (await fetch(`${origin}/pay/${invoice.id}`)).text();
+      assert.match(page, /Online payment fee \(2%\)<\/span><span>10\.00/);
+      assert.match(page, /Pay 510\.00 GHS now/);
+      const res = await fetch(`${origin}/pay/${invoice.id}/start`, { redirect: 'manual' });
+      assert.equal(res.status, 302);
+    });
+    assert.equal(started.amount, 51000);
+    assert.equal(started.metadata.payment_fee, 1000);
+    assert.equal(started.metadata.invoice_id, invoice.id);
+
+    const plain = await (await fetch(`${origin}/pay/${invoice.id}`)).text();
+    assert.doesNotMatch(plain, /Online payment fee/, 'no fee shown when the setting is off');
+  } finally {
+    paystack.initializeTransaction = original;
+  }
+});
+
+test('a payment with the fee settles the invoice, and the books show price, fee collected and Paystack fee apart', async () => {
+  const { clientRecord, project } = await setup();
+  const invoice = await invoiceFor(clientRecord, project, 50000);
+  const res = await sendWebhook({ reference: `${invoice.invoice_number}-fee1`, status: 'success', amount: 51000, currency: 'GHS', fees: 995, metadata: { invoice_id: invoice.id, payment_fee: 1000 } });
+  assert.equal(res.status, 200);
+  assert.equal((await db.getInvoice(invoice.id)).status, 'paid');
+
+  const rows = (await db.raw.execute({ sql: 'SELECT category, type, amount FROM transactions WHERE invoice_id = ? ORDER BY category', args: [invoice.id] })).rows
+    .map((r) => `${r.category}:${r.type}:${r.amount}`);
+  assert.deepEqual(rows.sort(), ['Invoicing:income:50000', 'Online payment fees collected:income:1000', 'Payment fees:expense:995'].sort());
+});
+
+test('a charge that does not add up, fee or not, is never marked paid', async () => {
+  const { clientRecord, project } = await setup();
+  const invoice = await invoiceFor(clientRecord, project, 50000);
+  // 510.00 arrived but the charge carries no fee of ours: someone else's amount.
+  await sendWebhook({ reference: `${invoice.invoice_number}-bad`, status: 'success', amount: 51000, currency: 'GHS', fees: 995, metadata: { invoice_id: invoice.id } });
+  assert.equal((await db.getInvoice(invoice.id)).status, 'pending');
+  // A charge started before the fee was switched on (no fee in it) still settles at the plain price.
+  await withFee(2, () => sendWebhook({ reference: `${invoice.invoice_number}-old`, status: 'success', amount: 50000, currency: 'GHS', fees: 975, metadata: { invoice_id: invoice.id } }));
+  assert.equal((await db.getInvoice(invoice.id)).status, 'paid');
+});
+
+test('paying several invoices at once adds one fee on the total and shares it out', async () => {
+  const { clientRecord, project } = await setup();
+  const a = await invoiceFor(clientRecord, project, 30000);
+  const b = await invoiceFor(clientRecord, project, 20000);
+  const reference = `${require('../src/bundle').BUNDLE_PREFIX}feetest01`;
+  await db.setLastReference(a.id, reference);
+  await db.setLastReference(b.id, reference);
+  await sendWebhook({ reference, status: 'success', amount: 51000, currency: 'GHS', fees: 995, metadata: { invoice_ids: [a.id, b.id], payment_fee: 1000 } });
+  assert.equal((await db.getInvoice(a.id)).status, 'paid');
+  assert.equal((await db.getInvoice(b.id)).status, 'paid');
+  const collected = (await db.raw.execute({ sql: "SELECT invoice_id, amount FROM transactions WHERE category = 'Online payment fees collected' AND invoice_id IN (?, ?)", args: [a.id, b.id] })).rows;
+  assert.equal(collected.reduce((s, r) => s + Number(r.amount), 0), 1000, 'the whole fee, shared 600 / 400');
+  assert.equal(Number(collected.find((r) => r.invoice_id === a.id).amount), 600);
+});
+
+test('emails with a pay link mention the online fee when it is on', async () => {
+  const { clientRecord, project } = await setup();
+  const invoice = await invoiceFor(clientRecord, project, 50000);
+  const box = mailbox();
+  await withFee(2, () => service.sendInvoiceEmail(invoice, { base: BASE, deps: box.deps }));
+  assert.match(box.sent[0].text, /Paying online \(card or Mobile Money\) adds a 2% payment fee/);
+  const plain = mailbox();
+  await service.sendInvoiceEmail(invoice, { base: BASE, deps: plain.deps });
+  assert.doesNotMatch(plain.sent[0].text, /payment fee/);
+});

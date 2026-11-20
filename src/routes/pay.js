@@ -7,12 +7,20 @@ const { baseUrl } = require('../baseUrl');
 const { recordPayment } = require('../subscriptions');
 const { rateLimit } = require('../rateLimit');
 const bundle = require('../bundle');
+const paymentFee = require('../paymentFee');
 
 // Each start creates a Paystack transaction: a person needs a few, a script needs many.
 const startLimit = rateLimit({ windowMs: 10 * 60 * 1000, max: 20, key: (req) => req.ip });
 
 function businessName() {
   return process.env.BUSINESS_NAME || 'Your Business';
+}
+
+// The pay page: what is owed, and the online payment fee on top when one is set.
+function payView(invoice, error = null) {
+  const owed = invoice.status === 'pending' ? db.invoiceBalance(invoice) : 0;
+  const fee = paymentFee.feeFor(owed);
+  return { invoice, owed, fee, feePercent: paymentFee.feePercent(), businessName: businessName(), error };
 }
 
 // Whether a verified Paystack charge was started for this invoice. The reference in the
@@ -41,7 +49,8 @@ async function renderBundle(res, ids, { error = null, notice = null, status = 20
     (invoice) => invoice && (invoice.status === 'pending' || invoice.status === 'paid')
   );
   const { total, currency } = await bundle.payable(ids);
-  res.status(status).render('invoice-bundle', { invoices, total, currency, businessName: businessName(), error, notice });
+  const fee = paymentFee.feeFor(total);
+  res.status(status).render('invoice-bundle', { invoices, total, fee, feePercent: paymentFee.feePercent(), currency, businessName: businessName(), error, notice });
 }
 
 router.get('/bundle', async (req, res) => {
@@ -52,6 +61,7 @@ router.get('/bundle/start', startLimit, async (req, res) => {
   const ids = bundle.parseIds(req.query.ids);
   const { invoices, total, currency } = await bundle.payable(ids);
   if (invoices.length === 0) return renderBundle(res, ids, { notice: 'These invoices are already paid.' });
+  const fee = paymentFee.feeFor(total);
   // Only one left: the ordinary single-invoice payment, with its own reference.
   if (invoices.length === 1) return res.redirect(`/pay/${invoices[0].id}/start`);
 
@@ -60,11 +70,11 @@ router.get('/bundle/start', startLimit, async (req, res) => {
   try {
     const data = await paystack.initializeTransaction({
       email: invoices[0].client_email,
-      amount: total,
+      amount: total + fee,
       currency,
       reference,
       callback_url: `${baseUrl(req)}/pay/bundle/callback`,
-      metadata: { invoice_ids: invoices.map((invoice) => invoice.id) },
+      metadata: { invoice_ids: invoices.map((invoice) => invoice.id), payment_fee: fee },
     });
     res.redirect(data.authorization_url);
   } catch (err) {
@@ -91,7 +101,7 @@ router.get('/bundle/callback', async (req, res) => {
 router.get('/:id', async (req, res) => {
   const invoice = await db.getInvoice(req.params.id);
   if (!invoice) return res.status(404).render('invoice-not-found', { businessName: businessName() });
-  res.render('invoice-pay', { invoice, businessName: businessName(), error: null });
+  res.render('invoice-pay', payView(invoice));
 });
 
 // A printable invoice (or receipt, once paid): the client can print it or save it as a PDF.
@@ -126,24 +136,22 @@ router.get('/:id/start', startLimit, async (req, res) => {
   const reference = `${invoice.invoice_number}-${crypto.randomBytes(3).toString('hex')}`;
   await db.setLastReference(invoice.id, reference);
 
+  // What is still owed (after a part payment, only the rest), plus the online payment fee.
+  const owed = db.invoiceBalance(invoice);
+  const fee = paymentFee.feeFor(owed);
   try {
     const data = await paystack.initializeTransaction({
       email: invoice.client_email,
-      // What is still owed: after a part payment, only the rest is charged.
-      amount: db.invoiceBalance(invoice),
+      amount: owed + fee,
       currency: invoice.currency,
       reference,
       callback_url: `${baseUrl(req)}/pay/${invoice.id}/callback`,
-      metadata: { invoice_id: invoice.id },
+      metadata: { invoice_id: invoice.id, payment_fee: fee },
     });
     res.redirect(data.authorization_url);
   } catch (err) {
     console.error('Paystack initialize failed:', err.message);
-    res.status(502).render('invoice-pay', {
-      invoice,
-      businessName: businessName(),
-      error: 'Could not start payment right now. Please try again shortly.',
-    });
+    res.status(502).render('invoice-pay', payView(invoice, 'Could not start payment right now. Please try again shortly.'));
   }
 });
 
@@ -161,11 +169,10 @@ router.get('/:id/callback', async (req, res) => {
         const updated = await db.getInvoice(invoice.id);
         return res.render('invoice-result', { invoice: updated, businessName: businessName() });
       }
-      // Compared with what was asked for: if the customer chose to bear Paystack's fee, the
-      // amount charged is higher than the invoice, and that is still a full payment.
+      // What was asked for: the balance plus the online fee this charge was started with.
       const asked = data.requested_amount ?? data.amount;
-      if (data.status === 'success' && asked === db.invoiceBalance(invoice) && (!data.currency || data.currency === invoice.currency)) {
-        await recordPayment(invoice, reference, { base: baseUrl(req), via: 'paystack', paidAt: data.paid_at, fees: data.fees });
+      if (data.status === 'success' && paymentFee.paysExactly(data, db.invoiceBalance(invoice)) && (!data.currency || data.currency === invoice.currency)) {
+        await recordPayment(invoice, reference, { base: baseUrl(req), via: 'paystack', paidAt: data.paid_at, fees: data.fees, feeCollected: paymentFee.feeIn(data) });
       } else if (data.status === 'success' && invoice.status === 'pending') {
         await require('../mailer').sendAdminEmail({
           subject: `Payment does not match invoice ${invoice.invoice_number}`,

@@ -61,7 +61,7 @@ function noticeEmail(kind, { sub, info, invoice, base }) {
   const due = isoDate(info.dueAt);
   const graceEnd = isoDate(info.graceEndsAt);
   const payLink = invoice ? link(base, `/pay/${invoice.id}`) : link(base, '/portal');
-  const pay = payLink ? `\n\nPay here: ${payLink}` : '';
+  const pay = payLink ? `\n\nPay here: ${payLink}${require('./paymentFee').feeNote()}` : '';
   const sign = `\n\n${businessName()}`;
 
   const messages = {
@@ -132,7 +132,7 @@ function oneTimeNoticeEmail(kind, { invoice, info, base }) {
   const due = isoDate(info.dueAt);
   const graceEnd = isoDate(info.graceEndsAt);
   const payLink = link(base, `/pay/${invoice.id}`);
-  const pay = payLink ? `\n\nPay here: ${payLink}` : '';
+  const pay = payLink ? `\n\nPay here: ${payLink}${require('./paymentFee').feeNote()}` : '';
   const sign = `\n\n${businessName()}`;
   const upcoming = (days) => [`${what}: payment due ${days === 1 ? 'tomorrow' : `in ${days} days`}`, `A reminder that ${amount} for ${what} is due on ${due}.${pay}`];
 
@@ -449,7 +449,7 @@ async function sendInvoiceEmail(invoice, { base, deps } = {}) {
     subject: `Invoice ${invoice.invoice_number}: ${what}`,
     text:
       `Hello ${invoice.client_name},\n\nHere is invoice ${invoice.invoice_number} for ${what}: ${money(balanceOf(invoice))} ${invoice.currency}.${due}` +
-      `${base ? `\n\nPay or print it here: ${link(base, `/pay/${invoice.id}`)}` : ''}${project && project.notice_note ? `\n\n${project.notice_note}` : ''}\n\n${businessName()}`,
+      `${base ? `\n\nPay or print it here: ${link(base, `/pay/${invoice.id}`)}${require('./paymentFee').feeNote()}` : ''}${project && project.notice_note ? `\n\n${project.notice_note}` : ''}\n\n${businessName()}`,
   });
 }
 
@@ -592,7 +592,7 @@ async function refundInvoice(invoice, amount, reason, { throughPaystack = false,
 // Every way an invoice can become paid (the browser coming back from Paystack,
 // the webhook, the job double-checking with Paystack, an admin marking it paid
 // by hand) goes through here, so they all behave the same.
-async function recordPayment(invoice, reference, { base, via = 'paystack', note, paidAt, fees = 0, deps } = {}) {
+async function recordPayment(invoice, reference, { base, via = 'paystack', note, paidAt, fees = 0, feeCollected = 0, deps } = {}) {
   const d = realDeps(deps);
   const manual = via === 'manual';
   // The moment the money really arrived. A delayed webhook must not turn a
@@ -621,7 +621,9 @@ async function recordPayment(invoice, reference, { base, via = 'paystack', note,
   }
   if (!justPaid) return { justPaid: false, applied: null };
 
+  // Paystack's fee is your expense; the online payment fee the client paid on top is income.
   if (fees > 0) await db.logPaymentFee(invoice, fees, when);
+  if (feeCollected > 0) await db.logPaymentFeeCollected(invoice, feeCollected, when);
   const how = manual
     ? `marked paid manually${note ? ` (${note})` : ''}`
     : via === 'credit'
@@ -793,9 +795,8 @@ async function runDaily({ now = new Date(), base, dryRun = false, scheduled = fa
       }
       try {
         const data = await d.verifyTransaction(invoice.last_reference);
-        const asked = data.requested_amount ?? data.amount;
-        if (data.status === 'success' && asked === balanceOf(invoice)) {
-          const result = await recordPayment(invoice, invoice.last_reference, { base, via: 'reconcile', paidAt: data.paid_at, fees: data.fees, deps: d });
+        if (data.status === 'success' && require('./paymentFee').paysExactly(data, balanceOf(invoice))) {
+          const result = await recordPayment(invoice, invoice.last_reference, { base, via: 'reconcile', paidAt: data.paid_at, fees: data.fees, feeCollected: require('./paymentFee').feeIn(data), deps: d });
           if (result.justPaid) summary.reconciled.push(invoice.invoice_number);
         }
       } catch (err) {

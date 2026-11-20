@@ -6,6 +6,7 @@ const { sendAdminEmail } = require('../mailer');
 const { baseUrl } = require('../baseUrl');
 const { recordPayment } = require('../subscriptions');
 const bundle = require('../bundle');
+const paymentFee = require('../paymentFee');
 
 // Mounted before the global body parsers in server.js so req.body here is
 // the raw Buffer Paystack's signature is computed over — parsing it as JSON
@@ -55,19 +56,20 @@ router.post('/paystack', express.raw({ type: '*/*' }), async (req, res) => {
     const owed = db.invoiceBalance(invoice);
     // Already settled (paid, or paid and since refunded): a repeat of an old event.
     if (invoice.status === 'paid' || invoice.status === 'refunded') return res.sendStatus(200);
-    if (amount !== owed || (currency && currency !== invoice.currency)) {
+    if (!paymentFee.paysExactly(event.data, owed) || (currency && currency !== invoice.currency)) {
       // Real money, wrong amount. Never guess; tell a human.
       await sendAdminEmail({
         subject: `Payment does not match invoice ${invoice.invoice_number}`,
         text:
           `Paystack reported ${(amount / 100).toFixed(2)} ${currency || ''} (reference ${reference}) ` +
-          `for ${invoice.invoice_number}, which has ${(owed / 100).toFixed(2)} ${invoice.currency} outstanding. ` +
+          `for ${invoice.invoice_number}, which has ${(owed / 100).toFixed(2)} ${invoice.currency} outstanding` +
+          `${paymentFee.feeIn(event.data) ? ` plus a ${(paymentFee.feeIn(event.data) / 100).toFixed(2)} online payment fee` : ''}. ` +
           `The invoice has NOT been marked paid. Check it in your Paystack dashboard.`,
       });
       return res.sendStatus(200);
     }
 
-    await recordPayment(invoice, reference, { base: baseUrl(req), via: 'paystack', paidAt, fees });
+    await recordPayment(invoice, reference, { base: baseUrl(req), via: 'paystack', paidAt, fees, feeCollected: paymentFee.feeIn(event.data) });
     return res.sendStatus(200);
   } catch (err) {
     console.error('Webhook processing failed:', err.message);

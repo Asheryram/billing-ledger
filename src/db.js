@@ -1086,6 +1086,21 @@ async function logPaymentFee(invoice, fee, at = new Date()) {
   });
 }
 
+// The online payment fee a client paid on top of an invoice (see paymentFee.js). Kept
+// apart from the invoice's own income so the price you set and the fee stay visible.
+async function logPaymentFeeCollected(invoice, fee, at = new Date()) {
+  if (!(fee > 0)) return;
+  const category = await createCategory({ name: 'Online payment fees collected', type: 'income' });
+  await createTransaction({
+    categoryId: category.id,
+    amount: fee,
+    currency: invoice.currency,
+    description: `Online payment fee on ${invoice.invoice_number}`,
+    occurredAt: new Date(at).toISOString().slice(0, 10),
+    invoiceId: invoice.id,
+  });
+}
+
 // A paid invoice whose bookkeeping was interrupted (the status flipped, then the process
 // stopped before the income was logged): amount_paid is only set to the full amount last.
 async function listPaidUnbooked() {
@@ -2175,6 +2190,7 @@ module.exports = {
   markPaidManually,
   updateProjectBilling,
   logPaymentFee,
+  logPaymentFeeCollected,
   listPaidUnbooked,
   bookPaidInvoice,
   recordEmailFailure,

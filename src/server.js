@@ -57,6 +57,7 @@ app.locals.currencies = () => db.supportedCurrencies();
 app.locals.money = (amountInSmallestUnit) =>
   (amountInSmallestUnit / 100).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 app.locals.fmtDate = require('./format').fmtDate;
+app.locals.paymentFee = require('./paymentFee');
 
 // Must be registered before the body parsers below — it needs the raw
 // request body to verify Paystack's webhook signature.
