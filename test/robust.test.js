@@ -482,3 +482,85 @@ test('an unpaid invoice offers its pay link by WhatsApp with the message written
   assert.match(text, new RegExp(`/pay/${invoice.id}`));
   assert.match(body, new RegExp(`href="mailto:${clientRecord.email.replace('.', '\\.')}\\?subject=`), 'the email button is addressed to the client');
 });
+
+// ---------------------------------------------------------------- price check before renewal
+
+const inDays = (n) => new Date(Date.now() + n * 86400000);
+const priceMails = (box) => box.sent.filter((m) => m.to === 'admin' && /^Check (a price|\d+ prices)/.test(m.subject));
+
+test('a few days before a renewal invoice goes out, the owner is asked once to check its price', async () => {
+  // Invoices go out 14 days before renewal; renewing in 16 days, the invoice goes out in 2.
+  const { clientRecord, sub } = await setup(15000, inDays(16).toISOString());
+  const far = await setup(15000, inDays(40).toISOString());
+
+  const box = mailbox();
+  await service.runDaily({ now: new Date(), base: BASE, deps: box.deps });
+  const [mail] = priceMails(box);
+  assert.ok(mail, 'the owner gets a price-check email');
+  assert.match(mail.text, new RegExp(`for ${clientRecord.name}: 150\\.00 GHS`));
+  assert.match(mail.text, new RegExp(`/admin/subscriptions/${sub.id}#change-price`));
+  assert.ok(!mail.text.includes(far.clientRecord.name + ':'), 'one renewing in 40 days is not asked about yet');
+  assert.equal(await store.listOpenInvoicesForProject(sub.project_id).then((rows) => rows.length), 0, 'nothing is invoiced yet');
+
+  const again = mailbox();
+  await service.runDaily({ now: new Date(), base: BASE, deps: again.deps });
+  assert.ok(!priceMails(again).some((m) => m.text.includes(`${clientRecord.name}:`)), 'asked once per renewal, not every day');
+});
+
+test('the price check shows what the provider last really cost, and flags a loss', async () => {
+  const { clientRecord, sub } = await setup(10000, inDays(15).toISOString());
+  await store.updateSubscription(sub.id, { provider_cost: 8000, provider_name: 'Render' });
+  // Last time the cedi had moved: the provider actually took 120.00, not the saved 80.00.
+  const full = await store.getSubscription(sub.id);
+  await db.recordProviderPayment(full, { amount: 12000, paidAt: inDays(-10), nextDue: inDays(20).toISOString() });
+
+  const [review] = (await service.priceReviews(new Date())).filter((r) => r.sub.id === sub.id);
+  assert.equal(review.cost, 12000, 'the amount really paid beats the saved cost');
+  assert.equal(review.margin, -2000);
+
+  const box = mailbox();
+  await service.runDaily({ now: new Date(), base: BASE, deps: box.deps });
+  const mail = priceMails(box).find((m) => m.text.includes(`${clientRecord.name}:`));
+  assert.match(mail.subject, /at a loss/);
+  assert.match(mail.text, /You last paid the provider 120\.00 GHS .*\(saved cost 80\.00\): you keep -20\.00 GHS \(-20%\)\. THIS IS A LOSS\./);
+
+  const { todoList } = require('../src/todo');
+  const item = (await todoList()).find((i) => i.link === `/admin/subscriptions/${sub.id}#change-price`);
+  assert.ok(item, 'it is on the Overview to-do list');
+  assert.equal(item.urgency, 1, 'a loss is at the top');
+  assert.match(item.detail, /You would lose 20\.00/);
+});
+
+test('a price changed during the check is the one the renewal invoice uses', async () => {
+  const { sub } = await setup(10000, inDays(15).toISOString());
+  const result = await service.schedulePriceChange(await store.getSubscription(sub.id), { amount: 13000, reason: 'Exchange rate', base: BASE, deps: mailbox().deps });
+  assert.ok(result.ok);
+  const [review] = (await service.priceReviews(new Date())).filter((r) => r.sub.id === sub.id);
+  assert.equal(review.billed, 13000);
+  assert.equal(review.changeScheduled, true);
+
+  // The day the invoice goes out (14 days before renewal), it carries the new price.
+  await service.runDaily({ now: inDays(1.5), base: BASE, deps: mailbox().deps });
+  const [invoice] = await store.listOpenInvoicesForProject(sub.project_id);
+  assert.equal(invoice.amount, 13000);
+});
+
+test('PRICE_REVIEW_DAYS=0 turns the price check off', async () => {
+  const { sub } = await setup(10000, inDays(15).toISOString());
+  process.env.PRICE_REVIEW_DAYS = '0';
+  try {
+    assert.equal((await service.priceReviews(new Date())).filter((r) => r.sub.id === sub.id).length, 0);
+  } finally {
+    delete process.env.PRICE_REVIEW_DAYS;
+  }
+});
+
+test('the suggested price keeps the margin you had, from what the provider really charged', () => {
+  const sub = { amount: 50000, provider_cost: 38000, client_pays_provider: 0 };
+  // 500 with a 380 provider: you kept 24%. The provider now charges 540: 540 / 0.76 = 710.53, up to 715.
+  assert.equal(service.suggestedPrice(sub, 54000), 71500);
+  assert.equal(service.suggestedPrice(sub, 38000), null, 'nothing went up');
+  assert.equal(service.suggestedPrice(sub, 30000), null, 'it went down: no rise suggested');
+  assert.equal(service.suggestedPrice({ ...sub, client_pays_provider: 1 }, 54000), null, 'the client pays the provider');
+  assert.equal(service.suggestedPrice({ ...sub, provider_cost: 0 }, 54000), null, 'no provider cost');
+});

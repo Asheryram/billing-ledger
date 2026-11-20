@@ -1625,6 +1625,16 @@ async function recordProviderPayment(sub, { amount, note, paidAt = new Date(), n
   return true;
 }
 
+// The most recent amount actually paid to the provider for one subscription, or null.
+// What you really paid last time (the exchange rate may have moved it) beats the saved cost.
+async function lastProviderPayment(subscriptionId) {
+  const result = await client.execute({
+    sql: 'SELECT amount, currency, paid_at FROM provider_payments WHERE subscription_id = ? ORDER BY paid_at DESC LIMIT 1',
+    args: [subscriptionId],
+  });
+  return result.rows[0] || null;
+}
+
 async function listProviderPayments(limit = 100) {
   const result = await client.execute({
     sql: `SELECT pp.*, s.plan_name, c.name AS client_name FROM provider_payments pp
@@ -2176,6 +2186,7 @@ module.exports = {
   repriceUnpaidInvoice,
   setProviderCost,
   recordProviderPayment,
+  lastProviderPayment,
   listProviderPayments,
   updateProjectMessages,
   getOwnerSecurity,

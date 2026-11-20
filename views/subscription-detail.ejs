@@ -157,7 +157,7 @@ LICENSE_PUBLIC_KEY=<%= publicKey %></pre>
             </details>
           <% } %>
 
-          <details class="edit-project" <%= sub.next_amount ? 'open' : '' %>>
+          <details class="edit-project" id="change-price" <%= sub.next_amount ? 'open' : '' %>>
             <summary>Change price<%= sub.next_amount ? ` (to ${money(sub.next_amount)} from ${fmtDate(sub.next_amount_from)})` : '' %></summary>
             <div class="edit-form">
               <% if (sub.next_amount) { %>
@@ -168,6 +168,17 @@ LICENSE_PUBLIC_KEY=<%= publicKey %></pre>
                 </form>
               <% } %>
               <p class="muted">The client and the project's billing contacts are emailed the new price and the date. It never changes a period already paid or being billed; an invoice already sent for a period at the new price is updated if nothing has been paid on it.</p>
+              <% if (lastProviderPaid) { %>
+                <%# What the provider really charged last time, against the price: the reason most prices change. %>
+                <% const keep = Number(sub.amount) - Number(lastProviderPaid.amount); %>
+                <div class="price-hint<%= keep < 0 ? ' loss' : '' %>">
+                  <p class="m-0">You last paid <%= sub.provider_name || 'the provider' %> <strong><%= money(lastProviderPaid.amount) %> <%= sub.currency %></strong> on <%= fmtDate(lastProviderPaid.paid_at) %><%= Number(lastProviderPaid.amount) !== Number(sub.provider_cost) ? ` (saved cost ${money(sub.provider_cost)})` : '' %>. At <%= money(sub.amount) %> you <%= keep < 0 ? 'lose' : 'keep' %> <strong><%= money(Math.abs(keep)) %></strong>.</p>
+                  <% if (suggested) { %>
+                    <p class="m-0 mt-8">To keep the margin you had (<%= Math.round((1 - Number(sub.provider_cost) / Number(sub.amount)) * 100) %>%), charge about <strong><%= money(suggested) %> <%= sub.currency %></strong>.
+                      <button type="button" class="btn-secondary btn-sm" onclick="this.closest('.edit-form').querySelector('input[name=amount]').value='<%= (suggested / 100).toFixed(2) %>'">Use <%= money(suggested) %></button></p>
+                  <% } %>
+                </div>
+              <% } %>
               <form method="POST" action="/admin/subscriptions/<%= sub.id %>/price">
                 <label>New price (<%= sub.currency %>)
                   <input type="number" name="amount" min="0.01" step="0.01" required>

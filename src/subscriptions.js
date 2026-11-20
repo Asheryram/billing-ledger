@@ -23,6 +23,7 @@ const {
 } = require('./licensing/stage');
 const { INTERVALS, INTERVAL_LABELS, addInterval, addIntervalOnDay, addDays, addMonths, isoDate, toDate } = require('./licensing/time');
 
+const { fmtDate } = require('./format');
 const money = (amount) => (amount / 100).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const businessName = () => process.env.BUSINESS_NAME || 'Your Business';
 
@@ -241,6 +242,88 @@ async function cancelPriceChange(sub, { reason } = {}) {
   await store.updateSubscription(sub.id, { next_amount: null, next_amount_from: null });
   await store.addEvent(sub.id, 'price_change_canceled', `the change to ${money(sub.next_amount)} is off. ${(reason || '').trim()}`);
   return { ok: true };
+}
+
+// ---------------------------------------------------------------- price check before renewal
+
+// How many days before a renewal invoice is created you are asked to check its price.
+// PRICE_REVIEW_DAYS=0 turns the reminder off.
+function priceReviewDays() {
+  const n = parseInt(process.env.PRICE_REVIEW_DAYS, 10);
+  return Number.isInteger(n) && n >= 0 && n <= 60 ? n : 3;
+}
+
+// Subscriptions whose renewal invoice goes out on its own within the review window, with
+// what it will charge and, where you pay a provider, what you last actually paid them.
+// A price changed now (Change price) is used by that invoice: nothing is sent yet.
+async function priceReviews(now = new Date(), { days = priceReviewDays() } = {}) {
+  if (!days) return [];
+  const at = toDate(now).getTime();
+  const reviews = [];
+  for (const sub of await store.listSubscriptions()) {
+    if (!sub.auto_invoice || sub.mode !== 'auto' || sub.ends_at || sub.open_invoice_id) continue;
+    if (computeStage(sub, now).exempt) continue;
+    const invoiceOn = addDays(sub.paid_through, -Math.max(0, Number(sub.invoice_lead_days) || 0));
+    if (at < addDays(invoiceOn, -days).getTime() || at >= invoiceOn.getTime()) continue;
+
+    const renewsOn = toDate(sub.paid_through);
+    const price = priceFor(sub, renewsOn);
+    const discount = Math.min(100, Math.max(0, Number(sub.discount_percent) || 0));
+    const billed = Math.round(price * (1 - discount / 100));
+    const paysProvider = Number(sub.provider_cost) > 0 && Number(sub.client_pays_provider) !== 1;
+    const lastPaid = paysProvider ? await db.lastProviderPayment(sub.id) : null;
+    // What you really paid last time beats the saved figure: the exchange rate may have moved it.
+    const cost = paysProvider ? (lastPaid ? Number(lastPaid.amount) : Number(sub.provider_cost)) : null;
+    const margin = cost === null ? null : billed - cost;
+    reviews.push({
+      sub,
+      invoiceOn,
+      renewsOn,
+      price,
+      billed,
+      discount,
+      changeScheduled: price !== Number(sub.amount),
+      savedCost: paysProvider ? Number(sub.provider_cost) : null,
+      lastPaid,
+      cost,
+      margin,
+      // Under 15% of the price, or a loss: worth a real look.
+      thin: margin !== null && (margin < 0 || margin < billed * 0.15),
+    });
+  }
+  return reviews.sort((a, b) => a.invoiceOn - b.invoiceOn);
+}
+
+// A price that keeps the margin you had when the price and provider cost were set,
+// now that the provider has actually charged `lastPaid` (both in pesewas/cents).
+// Rounded up to a whole 5 so the client sees a tidy number. Null when nothing has
+// gone up or there is no margin to keep.
+function suggestedPrice(sub, lastPaid) {
+  const price = Number(sub.amount);
+  const saved = Number(sub.provider_cost);
+  const paid = Number(lastPaid);
+  if (!(saved > 0) || !(paid > saved) || !(price > saved) || Number(sub.client_pays_provider) === 1) return null;
+  const share = (price - saved) / price; // the part of the price you kept
+  const raw = paid / (1 - share);
+  return Math.ceil(raw / 500) * 500;
+}
+
+function priceReviewText(review, base) {
+  const { sub } = review;
+  const lines = [
+    `${sub.project_name || sub.plan_name} for ${sub.client_name}: ${money(review.billed)} ${sub.currency} ${INTERVAL_LABELS[sub.billing_interval] || sub.billing_interval}` +
+      `${review.discount ? ` (after ${review.discount}% discount)` : ''}${review.changeScheduled ? ', the new price you already set' : ''}.`,
+    `Invoice goes out ${fmtDate(review.invoiceOn)}, for the period from ${fmtDate(review.renewsOn)}.`,
+  ];
+  if (review.cost !== null) {
+    const paid = review.lastPaid
+      ? `you last paid the provider ${money(review.lastPaid.amount)} ${sub.currency} on ${fmtDate(review.lastPaid.paid_at)}${Number(review.lastPaid.amount) !== review.savedCost ? ` (saved cost ${money(review.savedCost)})` : ''}`
+      : `provider cost ${money(review.savedCost)} ${sub.currency} (nothing paid yet)`;
+    const pct = review.billed > 0 ? Math.round((review.margin / review.billed) * 100) : 0;
+    lines.push(`${paid[0].toUpperCase()}${paid.slice(1)}: you keep ${money(review.margin)} ${sub.currency} (${pct}%)${review.margin < 0 ? '. THIS IS A LOSS.' : review.thin ? '. That is thin.' : '.'}`);
+  }
+  lines.push(`Change the price: ${link(base, `/admin/subscriptions/${sub.id}#change-price`)}`);
+  return lines.join('\n    ');
 }
 
 // ---------------------------------------------------------------- invoices
@@ -894,6 +977,41 @@ async function runDaily({ now = new Date(), base, dryRun = false, scheduled = fa
     summary.errors.push(`provider bills: ${err.message}`);
   }
 
+  // 5c. Renewal invoices about to go out on their own: a chance to check the price first,
+  //     each one asked about once per period, in one email.
+  summary.priceReviews = [];
+  try {
+    const asking = [];
+    for (const review of await priceReviews(now)) {
+      const label = `${review.sub.client_name} / ${review.sub.plan_name}: ${money(review.billed)} ${review.sub.currency}, invoice ${fmtDate(review.invoiceOn)}${review.thin ? (review.margin < 0 ? ' (LOSS)' : ' (thin margin)') : ''}`;
+      if (dryRun) {
+        summary.priceReviews.push(`${label} (would ask)`);
+        continue;
+      }
+      if (await store.claimNotice(review.sub.id, review.sub.paid_through, 'price_review', toDate(now))) asking.push({ review, label });
+    }
+    if (asking.length) {
+      const losses = asking.filter((a) => a.review.margin !== null && a.review.margin < 0).length;
+      const sent = await d.sendAdminEmail({
+        subject: `Check ${asking.length === 1 ? 'a price' : `${asking.length} prices`} before renewal invoices go out${losses ? ` (${losses} at a loss)` : ''}`,
+        text:
+          `These renewal invoices go out on their own in the next few days. If a price should change (the cedi has moved, or your provider now costs more), change it before then: the client is told, and the invoice uses the new price.\n\n` +
+          asking.map((a) => `  - ${priceReviewText(a.review, base)}`).join('\n\n') +
+          `\n\nNothing to change? Do nothing: the invoices go out as usual. If one has already gone out, changing the price still updates it while it is unpaid.`,
+      });
+      for (const a of asking) {
+        if (sent) {
+          summary.priceReviews.push(a.label);
+          await store.addEvent(a.review.sub.id, 'price_review_sent', `asked to check ${money(a.review.billed)} ${a.review.sub.currency} before the invoice on ${isoDate(a.review.invoiceOn)}`);
+        } else {
+          await store.releaseNotice(a.review.sub.id, a.review.sub.paid_through, 'price_review'); // try again tomorrow
+        }
+      }
+    }
+  } catch (err) {
+    summary.errors.push(`price check: ${err.message}`);
+  }
+
   // 6. A project that just stopped is urgent: its own email, not a line in the summary.
   if (summary.suspended.length && !dryRun) {
     await d.sendAdminEmail({
@@ -914,6 +1032,7 @@ async function runDaily({ now = new Date(), base, dryRun = false, scheduled = fa
       ['Reminders sent', summary.notices],
       ['Apps not checking in', summary.silentApps],
       ['Pay your providers', summary.providerBills],
+      ['Prices to check before invoices go out', summary.priceReviews],
       ['Problems', summary.errors],
     ]
       .filter(([, items]) => items.length)
@@ -1097,6 +1216,9 @@ async function dailyJobHealth(now = new Date()) {
 }
 
 module.exports = {
+  priceReviews,
+  suggestedPrice,
+  priceReviewDays,
   noticeEmail,
   oneTimeNoticeEmail,
   receiptEmail,

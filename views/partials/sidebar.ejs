@@ -87,6 +87,12 @@
         });
       });
 
+      // A link to a folded section (…#change-price) opens it and brings it into view.
+      if (location.hash) {
+        var target = document.getElementById(location.hash.slice(1));
+        if (target && target.tagName === 'DETAILS') { target.open = true; target.scrollIntoView({ block: 'start' }); }
+      }
+
       // Rows marked data-href open their record when clicked anywhere that is not
       // itself a link, button or field, so the whole row is the target.
       document.querySelectorAll('tr[data-href]').forEach(function (tr) {
