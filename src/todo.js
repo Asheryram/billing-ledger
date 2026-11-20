@@ -3,7 +3,7 @@
 const db = require('./db');
 const store = require('./subscriptionStore');
 const { providerBills } = require('./runningCosts');
-const { describe } = require('./subscriptions');
+const { describe, priceReviews } = require('./subscriptions');
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const { fmtDate } = require('./format');
@@ -73,9 +73,29 @@ async function todoList(now = new Date()) {
     });
   }
 
+  // Renewal invoices about to go out on their own: check the price while it can still change.
+  const reviewing = new Set();
+  for (const review of await priceReviews(now)) {
+    const { sub } = review;
+    reviewing.add(sub.id);
+    const money2 = (v) => (v / 100).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+    const keep = review.margin === null ? '' : review.margin < 0
+      ? ` You would lose ${money2(-review.margin)} on it: your provider last cost ${money2(review.cost)}.`
+      : ` You keep ${money2(review.margin)} after the provider (${money2(review.cost)}).`;
+    items.push({
+      urgency: review.margin !== null && review.margin < 0 ? 1 : review.thin ? 2 : 3,
+      title: `Check the ${sub.project_name || sub.plan_name} price: invoice goes out ${isoDay(review.invoiceOn)}`,
+      detail: `${sub.client_name}.${review.changeScheduled ? ' Your new price is already set.' : ''}${keep}`,
+      amount: review.billed,
+      currency: sub.currency,
+      link: `/admin/subscriptions/${sub.id}#change-price`,
+      action: 'Review',
+    });
+  }
+
   // Subscriptions without an open invoice (one with an invoice is listed above already).
   for (const sub of await store.listSubscriptions()) {
-    if (subsWithOpenInvoice.has(sub.id)) continue;
+    if (subsWithOpenInvoice.has(sub.id) || reviewing.has(sub.id)) continue;
     const view = describe(sub, now);
     if (view.exempt || view.ended) continue;
     const who = `${sub.client_name}${sub.project_name ? ` / ${sub.project_name}` : ''}`;

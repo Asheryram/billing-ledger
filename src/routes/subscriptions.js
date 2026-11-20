@@ -206,6 +206,7 @@ router.get('/:id', async (req, res) => {
     db.listProjectsByClient(sub.client_id),
   ]);
   const privateKey = loadPrivateKey();
+  const lastProviderPaid = Number(sub.provider_cost) > 0 ? await db.lastProviderPayment(sub.id) : null;
 
   // The licence belongs to the PROJECT (the app), not to this one subscription: it covers
   // every subscription the project has and every invoice still waiting.
@@ -221,6 +222,8 @@ router.get('/:id', async (req, res) => {
       view: service.describe(sub, now),
       events,
       charges: await db.listUnbilledCharges(sub.id),
+      lastProviderPaid,
+      suggested: lastProviderPaid ? service.suggestedPrice(sub, lastProviderPaid.amount) : null,
       invoices,
       projects,
       intervals: Object.keys(INTERVALS),
