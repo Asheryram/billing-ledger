@@ -1086,3 +1086,60 @@ a.filter-tile:hover { border-color: var(--muted-light); }
   .sub-table .cell-seen .badge::before { content: 'Last check-in '; }
   .mobile-only { display: inline; }
 }
+
+/* ── Sharing a pay link ─────────────────────────────────────────── */
+.share-row { display: flex; flex-wrap: wrap; gap: 8px; margin: 10px 0 14px; }
+.btn-whatsapp { background: #1fa855; color: #fff; }
+.btn-whatsapp:hover { background: #178a45; }
+.btn-whatsapp svg { width: 16px; height: 16px; }
+
+/* Long technical blocks scroll inside themselves instead of stretching the page. */
+.code-block { max-height: 480px; overflow: auto; }
+
+/* Cards side by side: the grid gap is the only space between them. */
+.two-col { margin-bottom: 20px; }
+.two-col > .card { margin-bottom: 0; }
+
+/* ── Phones and touch screens ────────────────────────────────────── */
+/* 16px text in fields stops iOS zooming the page each time a field is tapped. */
+@media (max-width: 768px), (pointer: coarse) {
+  input, select, textarea,
+  label input, label select, label textarea,
+  .search-form input[type="search"], .link-row input { font-size: 16px; }
+}
+
+/* Touch screens: every control is at least 40px tall, the size of a fingertip. */
+@media (pointer: coarse) {
+  button, .btn { min-height: 44px; }
+  .btn-sm { min-height: 40px; padding: 8px 14px; }
+  .btn-icon { width: 40px; height: 40px; min-height: 40px; }
+  input[type="checkbox"], input[type="radio"] { width: 20px !important; height: 20px; flex-shrink: 0; }
+  details.edit-project > summary, details > summary { min-height: 40px; }
+  .top-nav a { padding: 10px 16px; }
+  /* Links inside table cells get a taller hit area without changing how they look. */
+  td a:not(.btn):not(.btn-icon), .detail-list a, .project-row a:not(.btn), .invoice-line a {
+    display: inline-block; padding: 10px 0; margin: -10px 0;
+  }
+  /* A tick box's whole row is the target: the label wraps the box. */
+  label:has(> input[type="checkbox"]), label:has(> input[type="radio"]) { min-height: 40px; display: flex; align-items: center; gap: 10px; }
+}
+
+@media (max-width: 640px) {
+  /* Labelled table cells: the label floats left and the value flows beside it, so a
+     cell holding text plus a note no longer splits into squeezed columns. */
+  .table-wrap td { display: block; text-align: right; overflow-wrap: anywhere; }
+  .table-wrap td[data-label]::before { float: left; margin-right: 12px; max-width: 45%; }
+  .table-wrap td::after { content: ''; display: block; clear: both; }
+  .table-wrap td .tag-auto { display: block; }
+
+  /* Lists of actions (subscription and project settings): full-width rows. */
+  details.edit-project { margin-top: 8px; }
+  details.edit-project > summary { display: flex; width: 100%; padding: 11px 14px; }
+  details.edit-project .edit-form { min-width: 0; }
+
+  /* On an invoice card the whole card opens the invoice; the client name is just text. */
+  .invoice-table .quiet-link { pointer-events: none; }
+
+  .share-row .btn { flex: 1 1 auto; }
+  .code-block { max-height: 320px; }
+}
