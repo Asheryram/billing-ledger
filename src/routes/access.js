@@ -49,7 +49,7 @@ router.post('/login/2fa', async (req, res) => {
   if ((await db.countRecentLoginAttempts(req.ip, 15)) >= CODE_ATTEMPT_LIMIT) {
     return res.status(429).render('login-2fa', viewVars({ error: 'Too many attempts. Please try again in a few minutes.' }));
   }
-  await db.recordLoginAttempt(req.ip);
+  const attemptId = await db.recordLoginAttempt(req.ip);
 
   const account = pending.kind === 'user' ? await db.getAdminUser(pending.id) : await db.getOwnerSecurity();
   if (!account || account.disabled) {
@@ -59,6 +59,7 @@ router.post('/login/2fa', async (req, res) => {
   const counter = totp.verify(account.totp_secret, req.body.code, { lastCounter: account.totp_last_counter });
   if (counter === null) return res.render('login-2fa', viewVars({ error: 'That code is not right, or was already used. Try the next one.' }));
   await saveCounter({ kind: pending.kind, id: pending.id }, counter);
+  await db.forgetLoginAttempt(attemptId); // a right code is not held against the IP
 
   signIn(req, { ...pending, sv: (await db.getSessionVersion(pending.kind === 'user' ? pending.id : null)).session_version });
   sendAdminEmail({ subject: 'New admin login', text: `${pending.actor} signed in to the admin panel from IP ${req.ip}, with a two-factor code.` });

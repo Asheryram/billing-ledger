@@ -226,3 +226,27 @@ test('quiet hours hold reminders until the next run, in the business timezone', 
     process.env.BUSINESS_TIMEZONE = '';
   }
 });
+
+test('signing in correctly never counts toward the login limit; wrong passwords still do', async () => {
+  // Each case has its own address (the app trusts one proxy hop), so nothing here
+  // limits the other tests.
+  const login = (ip, password) =>
+    fetch(`${origin}/admin/login`, {
+      method: 'POST',
+      redirect: 'manual',
+      headers: { 'content-type': 'application/x-www-form-urlencoded', 'x-forwarded-for': ip },
+      body: new URLSearchParams({ password }).toString(),
+    });
+
+  for (let i = 0; i < 15; i++) {
+    const ok = await login('203.0.113.10', 'correct horse battery');
+    assert.equal(ok.status, 302, `correct sign-in number ${i + 1} goes through`);
+  }
+
+  for (let i = 0; i < 10; i++) assert.equal((await login('203.0.113.11', 'wrong')).status, 200, 'refused, not yet limited');
+  assert.equal((await login('203.0.113.11', 'correct horse battery')).status, 429, 'after 10 wrong tries even the right password waits');
+
+  // Sent all at once, guesses are still counted in full: the limit holds under a burst.
+  const burst = await Promise.all(Array.from({ length: 25 }, () => login('203.0.113.12', 'wrong')));
+  assert.ok(burst.filter((r) => r.status === 429).length >= 15, 'at most about 10 of a burst get a try');
+});
