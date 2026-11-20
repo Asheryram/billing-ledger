@@ -469,3 +469,16 @@ test('every page template closes each block element it opens', () => {
     }
   }
 });
+
+test('an unpaid invoice offers its pay link by WhatsApp with the message written, amount still owed included', async () => {
+  const { clientRecord, project } = await setup();
+  const invoice = await invoiceFor(clientRecord, project, 45050);
+  const body = await (await owner('GET', `/admin/invoices/${invoice.id}`)).text();
+  const href = /href="https:\/\/wa\.me\/\?text=([^"]+)"/.exec(body);
+  assert.ok(href, 'a WhatsApp link is on the page');
+  const text = decodeURIComponent(href[1].replace(/&amp;/g, '&'));
+  assert.match(text, new RegExp(invoice.invoice_number));
+  assert.match(text, /450\.50 GHS/);
+  assert.match(text, new RegExp(`/pay/${invoice.id}`));
+  assert.match(body, new RegExp(`href="mailto:${clientRecord.email.replace('.', '\\.')}\\?subject=`), 'the email button is addressed to the client');
+});
