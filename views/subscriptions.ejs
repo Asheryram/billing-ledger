@@ -26,28 +26,28 @@
           <p class="<%= jobHealth.ok ? 'muted' : 'error' %>" style="<%= jobHealth.ok ? 'margin:0 0 12px' : '' %>">Daily job: <%= jobHealth.message %></p>
         <% } %>
 
-        <div class="card">
-          <div class="stat-row">
-            <div class="stat">
-              <div class="stat-label">Paid up</div>
-              <div class="stat-value"><%= counts.active %></div>
-            </div>
-            <div class="stat">
-              <div class="stat-label">In grace</div>
-              <div class="stat-value"><%= counts.grace %></div>
-            </div>
-            <div class="stat">
-              <div class="stat-label">Restricted</div>
-              <div class="stat-value"><%= counts.restricted %></div>
-            </div>
-            <div class="stat">
-              <div class="stat-label">Suspended</div>
-              <div class="stat-value"><%= counts.suspended %></div>
-            </div>
-            <div class="stat">
-              <div class="stat-label">Per month, expected</div>
-              <div class="stat-value"><%= money(Math.round(monthly)) %> <%= currency %></div>
-            </div>
+        <%
+          const link = (st) => '/admin/subscriptions' + (st || q ? '?' : '') + [st ? 'stage=' + st : '', q ? 'q=' + encodeURIComponent(q) : ''].filter(Boolean).join('&');
+          const tile = (st, label, n, tone) => ({ st, label, n, tone });
+          const tiles = [
+            tile('attention', 'Needs attention', counts.attention, counts.attention ? 'warn' : ''),
+            tile('active', 'Paid up', counts.active, ''),
+            tile('grace', 'In grace', counts.grace, counts.grace ? 'warn' : ''),
+            tile('restricted', 'Restricted', counts.restricted, counts.restricted ? 'orange' : ''),
+            tile('suspended', 'Suspended', counts.suspended, counts.suspended ? 'danger' : ''),
+          ];
+          if (counts.exempt) tiles.push(tile('exempt', 'Exempt', counts.exempt, ''));
+        %>
+        <div class="filter-tiles" role="navigation" aria-label="Filter subscriptions by state">
+          <% tiles.forEach(t => { %>
+            <a href="<%= link(stage === t.st ? '' : t.st) %>" class="filter-tile<%= stage === t.st ? ' active' : '' %><%= t.tone ? ' tone-' + t.tone : '' %>"<%= stage === t.st ? ' aria-current="true"' : '' %>>
+              <span class="filter-tile-label"><%= t.label %></span>
+              <span class="filter-tile-value"><%= t.n %></span>
+            </a>
+          <% }) %>
+          <div class="filter-tile static">
+            <span class="filter-tile-label">Per month, expected</span>
+            <span class="filter-tile-value"><%= money(Math.round(monthly)) %> <span class="stat-unit"><%= currency %></span></span>
           </div>
         </div>
 
@@ -154,39 +154,45 @@
         </details>
 
         <div class="card">
-          <h2>All subscriptions</h2>
+          <div class="filter-bar">
+            <h2 class="m-0"><%= stage ? tiles.find(t => t.st === stage).label : 'All subscriptions' %> <span class="muted text-sm"><%= rows.length %><%= rows.length !== total ? ' of ' + total : '' %></span></h2>
+            <form method="GET" action="/admin/subscriptions" class="search-form">
+              <% if (stage) { %><input type="hidden" name="stage" value="<%= stage %>"><% } %>
+              <input type="search" name="q" value="<%= q %>" placeholder="Search client, app, plan…" aria-label="Search subscriptions">
+              <button type="submit" class="btn-secondary btn-sm">Search</button>
+              <% if (stage || q) { %><a href="/admin/subscriptions" class="btn-secondary btn-sm">Clear</a><% } %>
+            </form>
+          </div>
           <% if (rows.length === 0) { %>
-            <p class="empty-state">None yet. Use New subscription above.</p>
+            <p class="empty-state"><%= total === 0 ? 'None yet. Use New subscription above.' : 'Nothing matches this filter.' %></p>
           <% } else { %>
             <div class="table-wrap">
-            <table>
+            <table class="list-table sub-table">
               <thead>
                 <tr>
-                  <th>Client</th>
-                  <th>Plan</th>
+                  <th>App</th>
                   <th>Status</th>
                   <th>Paid through</th>
-                  <th>Renewal</th>
+                  <th class="num">Renewal</th>
                   <th>Last check-in</th>
-                  <th></th>
+                  <th><span class="sr-only">Open</span></th>
                 </tr>
               </thead>
               <tbody>
                 <% rows.forEach(({ sub, view }) => {
                      const seen = sub.project_last_seen_at ? Math.floor((Date.now() - new Date(sub.project_last_seen_at).getTime()) / 3600000) : null; %>
-                  <tr>
-                    <td>
-                      <div><%= sub.client_name %></div>
-                      <% if (sub.project_name) { %><div class="muted text-xs"><%= sub.project_name %></div><% } %>
+                  <tr data-href="/admin/subscriptions/<%= sub.id %>">
+                    <td class="cell-app">
+                      <a href="/admin/subscriptions/<%= sub.id %>" class="row-link"><%= sub.project_name || sub.plan_name %></a>
+                      <div class="cell-sub"><%= sub.client_name %><%= sub.project_name && sub.plan_name !== sub.project_name ? ' · ' + sub.plan_name : '' %></div>
                     </td>
-                    <td><%= sub.plan_name %></td>
-                    <td>
+                    <td class="cell-status">
                       <span class="badge stage-<%= view.stageClass %>"><%= view.exempt ? view.label : view.stage %></span>
-                      <div class="muted" style="font-size:0.8rem;margin-top:3px"><%= view.exempt ? '' : view.label %></div>
+                      <% if (!view.exempt) { %><div class="cell-sub nowrap"><%= view.label %></div><% } %>
                     </td>
-                    <td><%= fmtDate(sub.paid_through) %></td>
-                    <td><%= money(sub.amount) %> <%= sub.currency %> / <%= intervalLabel(sub.billing_interval) %></td>
-                    <td>
+                    <td class="cell-through nowrap"><span class="mobile-only">paid to </span><%= fmtDate(sub.paid_through) %></td>
+                    <td class="num cell-amount"><span class="nowrap"><%= money(sub.amount) %> <span class="muted"><%= sub.currency %></span></span><div class="cell-sub"><%= intervalLabel(sub.billing_interval) %></div></td>
+                    <td class="cell-seen">
                       <% if (seen === null) { %>
                         <span class="muted">never</span>
                       <% } else if (seen > 72) { %>
@@ -197,7 +203,7 @@
                         <span class="muted"><%= seen < 1 ? 'just now' : seen + 'h ago' %></span>
                       <% } %>
                     </td>
-                    <td><a href="/admin/subscriptions/<%= sub.id %>" class="btn btn-sm btn-secondary">Open</a></td>
+                    <td class="cell-actions"><svg class="row-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="9 18 15 12 9 6"/></svg></td>
                   </tr>
                 <% }) %>
               </tbody>
