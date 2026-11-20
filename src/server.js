@@ -56,6 +56,13 @@ app.locals.intervalLabel = (interval) => require('./licensing/time').INTERVAL_LA
 app.locals.currencies = () => db.supportedCurrencies();
 app.locals.money = (amountInSmallestUnit) =>
   (amountInSmallestUnit / 100).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+// Dates for reading ("1 Dec 2026"), taken from the stored calendar day so no time zone
+// can move them. Form inputs keep the ISO day; this is only for display.
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+app.locals.fmtDate = (value) => {
+  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(value ? String(value) : '');
+  return m ? `${Number(m[3])} ${MONTHS[Number(m[2]) - 1]} ${m[1]}` : '—';
+};
 
 // Must be registered before the body parsers below — it needs the raw
 // request body to verify Paystack's webhook signature.

@@ -14,7 +14,7 @@
 
       <% if (sent) { %>
         <p class="notice">Thanks — your proposal has been sent. You'll hear back by email once it's reviewed.</p>
-        <p class="subtitle" style="margin-bottom:0"><a href="/portal/login">Already working together? Sign in here &rarr;</a></p>
+        <p class="subtitle mb-0"><a href="/portal/login">Already working together? Sign in here &rarr;</a></p>
       <% } else { %>
         <p class="subtitle">Tell us a bit about what you need. We'll get back to you by email.</p>
         <% if (error) { %><p class="error"><%= error %></p><% } %>
@@ -28,9 +28,9 @@
           <label>What do you need?
             <textarea name="description" rows="5" required placeholder="Describe the project…"></textarea>
           </label>
-          <button type="submit" style="width:100%">Send proposal</button>
+          <button class="w-full" type="submit">Send proposal</button>
         </form>
-        <p style="text-align:center;margin-top:16px;margin-bottom:0"><a href="/portal/login" style="font-size:0.85rem">Already working together? Sign in</a></p>
+        <p class="center mt-16 mb-0"><a class="text-sm" href="/portal/login">Already working together? Sign in</a></p>
       <% } %>
     </div>
   </div>

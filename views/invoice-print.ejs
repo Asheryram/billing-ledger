@@ -53,9 +53,9 @@ Tax ID: <%= business.taxId %><% } %></div>
       </div>
       <div class="meta">
         <div><strong><%= invoice.invoice_number %></strong></div>
-        <div class="muted">Issued <%= String(invoice.created_at).slice(0, 10) %></div>
-        <% if (invoice.due_date) { %><div class="muted">Due <%= String(invoice.due_date).slice(0, 10) %></div><% } %>
-        <% if (invoice.paid_at && invoice.status === 'paid') { %><div class="muted">Paid <%= String(invoice.paid_at).slice(0, 10) %></div><% } %>
+        <div class="muted">Issued <%= fmtDate(invoice.created_at) %></div>
+        <% if (invoice.due_date) { %><div class="muted">Due <%= fmtDate(invoice.due_date) %></div><% } %>
+        <% if (invoice.paid_at && invoice.status === 'paid') { %><div class="muted">Paid <%= fmtDate(invoice.paid_at) %></div><% } %>
         <div style="margin-top:8px"><span class="status <%= invoice.status %>"><%= label %></span></div>
       </div>
     </div>
@@ -70,7 +70,7 @@ Tax ID: <%= business.taxId %><% } %></div>
       <thead><tr><th>Description</th><th class="num">Amount</th></tr></thead>
       <tbody>
         <tr>
-          <td><%= invoice.description || 'Services' %><% if (invoice.period_start && invoice.period_end) { %><div class="muted"><%= String(invoice.period_start).slice(0, 10) %> to <%= String(invoice.period_end).slice(0, 10) %></div><% } %></td>
+          <td><%= invoice.description || 'Services' %><% if (invoice.period_start && invoice.period_end) { %><div class="muted"><%= fmtDate(invoice.period_start) %> to <%= fmtDate(invoice.period_end) %></div><% } %></td>
           <td class="num"><%= m(net) %> <%= invoice.currency %></td>
         </tr>
       </tbody>
@@ -93,7 +93,7 @@ Tax ID: <%= business.taxId %><% } %></div>
         <tbody>
           <% payments.forEach(p => { %>
             <tr>
-              <td><%= String(p.paid_at).slice(0, 10) %></td>
+              <td><%= fmtDate(p.paid_at) %></td>
               <td><%= { paystack: 'Card or mobile money (Paystack)', manual: 'Bank, cash or mobile money', part: 'Part payment', credit: 'Account credit', overpayment: 'Extra, kept as credit' }[p.via] || p.via %></td>
               <td class="num"><%= m(p.amount) %></td>
             </tr>

@@ -34,7 +34,7 @@
           <% } else if (setup) { %>
             <p>In your authenticator app (Google Authenticator, Microsoft Authenticator, 1Password, Authy), add an account and enter this key:</p>
             <pre class="code-block"><%= setup.secret.replace(/(.{4})/g, '$1 ').trim() %></pre>
-            <p class="muted" style="font-size:0.85rem">Or, on the phone itself, open <a href="<%= setup.url %>">this link</a>. Time based, 6 digits.</p>
+            <p class="muted text-sm">Or, on the phone itself, open <a href="<%= setup.url %>">this link</a>. Time based, 6 digits.</p>
             <form method="POST" action="/admin/account/2fa/confirm">
               <label>Then type the code it shows, to confirm
                 <input type="text" name="code" inputmode="numeric" autocomplete="one-time-code" required autofocus>

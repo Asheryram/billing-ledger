@@ -13,7 +13,7 @@
       <div class="container">
         <h1>Reports</h1>
         <% if (currencies.length > 1) { %>
-          <p class="top-nav" style="margin-bottom:12px"><% currencies.forEach(c => { %><a href="/admin/reports?currency=<%= c %>" class="<%= c === currency ? 'active' : '' %>"><%= c %></a><% }) %></p>
+          <p class="top-nav mb-12"><% currencies.forEach(c => { %><a href="/admin/reports?currency=<%= c %>" class="<%= c === currency ? 'active' : '' %>"><%= c %></a><% }) %></p>
         <% } %>
         <% if (unsentEmails.length) { %>
           <div class="card">
@@ -77,9 +77,9 @@
                       <td><strong><%= row.daysLate %></strong></td>
                       <td><% if (row.invoice.client_id) { %><a href="/admin/clients/<%= row.invoice.client_id %>"><%= row.invoice.client_name %></a><% } else { %><%= row.invoice.client_name %><% } %></td>
                       <td><% if (row.invoice.project_id) { %><a href="/admin/projects/<%= row.invoice.project_id %>"><%= row.invoice.project_name %></a><% } else { %>-<% } %></td>
-                      <td><%= row.invoice.invoice_number %><div class="muted" style="font-size:0.8rem"><%= row.invoice.description %></div></td>
+                      <td><%= row.invoice.invoice_number %><div class="muted text-xs"><%= row.invoice.description %></div></td>
                       <td><%= money(row.owed) %> <%= row.invoice.currency %></td>
-                      <td class="muted" style="font-size:0.8rem"><%= row.stage === 'never limits' ? 'Never limits the app' : row.stage ? 'App ' + row.stage : 'Renewal' %></td>
+                      <td class="muted text-xs"><%= row.stage === 'never limits' ? 'Never limits the app' : row.stage ? 'App ' + row.stage : 'Renewal' %></td>
                     </tr>
                   <% }) %>
                 </tbody>
@@ -99,7 +99,7 @@
                 <tbody>
                   <% upcoming.forEach(({ sub, view }) => { %>
                     <tr>
-                      <td><%= view.dueAt.slice(0, 10) %></td>
+                      <td><%= fmtDate(view.dueAt) %></td>
                       <td><%= sub.client_name %></td>
                       <td><% if (sub.project_id) { %><a href="/admin/projects/<%= sub.project_id %>"><%= sub.project_name %></a><% } %></td>
                       <td><a href="/admin/subscriptions/<%= sub.id %>"><%= sub.plan_name %></a></td>
@@ -131,7 +131,7 @@
               </tbody>
             </table>
           </div>
-          <p class="muted" style="font-size:0.82rem">Collected counts money that actually arrived, part payments included. Credit used on an invoice is not counted again. Your earnings are what is left after refunds and what you paid providers (see <a href="/admin/running-costs">Running costs</a>).</p>
+          <p class="muted text-xs">Collected counts money that actually arrived, part payments included. Credit used on an invoice is not counted again. Your earnings are what is left after refunds and what you paid providers (see <a href="/admin/running-costs">Running costs</a>).</p>
         </div>
 
         <div class="card">
@@ -166,7 +166,7 @@
             <a class="btn-secondary btn-sm" href="/admin/export/transactions.csv">Transactions</a>
             <a class="btn-secondary btn-sm" href="/admin/export/audit.csv">Audit log</a>
           </p>
-          <p class="muted" style="font-size:0.82rem">Amounts are in the smallest unit (pesewas): divide by 100.</p>
+          <p class="muted text-xs">Amounts are in the smallest unit (pesewas): divide by 100.</p>
         </div>
       </div>
     </main>
