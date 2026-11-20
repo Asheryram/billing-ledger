@@ -51,7 +51,7 @@ router.post('/login', async (req, res) => {
       .status(429)
       .render('login', viewVars({ error: 'Too many attempts. Please try again in a few minutes.', notice: null }));
   }
-  await db.recordLoginAttempt(req.ip);
+  const attemptId = await db.recordLoginAttempt(req.ip);
 
   // With an email: one of the people the owner added. Without: the owner's own password.
   const { password } = req.body;
@@ -70,6 +70,9 @@ router.post('/login', async (req, res) => {
   }
 
   if (!identity) return res.render('login', viewVars({ error: 'Incorrect email or password', notice: null }));
+  // The password was right: this attempt does not count toward the limit. With
+  // two-factor on, the code step that follows is counted on its own.
+  await db.forgetLoginAttempt(attemptId);
 
   // Two-factor sign-in on: the password alone is not enough, a code from the app comes next.
   if (secret) {

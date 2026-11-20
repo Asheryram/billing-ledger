@@ -665,9 +665,9 @@ async function markResetRequestUsed(id) {
   });
 }
 
-// Counts every attempt (success or failure) from this IP in the window,
-// matching the original express-rate-limit config's semantics. Also sweeps
-// out anything older than the window so the table doesn't grow forever.
+// Counts the attempts from this IP in the window that were not forgotten after
+// succeeding (see forgetLoginAttempt). Also sweeps out anything older than the
+// window so the table doesn't grow forever.
 async function countRecentLoginAttempts(ip, windowMinutes = 15) {
   const since = new Date(Date.now() - windowMinutes * 60 * 1000).toISOString();
   await client.execute({ sql: 'DELETE FROM login_attempts WHERE created_at < ?', args: [since] });
@@ -678,11 +678,22 @@ async function countRecentLoginAttempts(ip, windowMinutes = 15) {
   return Number(result.rows[0].count);
 }
 
+// Recorded before the password or code is checked, so a burst of requests sent at
+// once is counted in full. Returns the attempt's id for forgetLoginAttempt.
 async function recordLoginAttempt(ip) {
+  const id = generateId();
   await client.execute({
     sql: 'INSERT INTO login_attempts (id, ip, created_at) VALUES (?, ?, ?)',
-    args: [generateId(), ip, new Date().toISOString()],
+    args: [id, ip, new Date().toISOString()],
   });
+  return id;
+}
+
+// A sign-in step that succeeded is not held against the IP: only failures add up
+// toward the limit. Removes that one attempt, never anyone else's.
+async function forgetLoginAttempt(id) {
+  if (!id) return;
+  await client.execute({ sql: 'DELETE FROM login_attempts WHERE id = ?', args: [id] });
 }
 
 async function seedDefaultCategories() {
@@ -2245,6 +2256,7 @@ module.exports = {
   markResetRequestUsed,
   countRecentLoginAttempts,
   recordLoginAttempt,
+  forgetLoginAttempt,
   createProposal,
   getProposal,
   listProposals,
