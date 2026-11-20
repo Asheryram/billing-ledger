@@ -30,6 +30,8 @@
           </div>
         </div>
 
+    <details class="create-panel">
+      <summary class="btn"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg><span class="when-closed">Add transaction</span><span class="when-open">Close</span></summary>
     <div class="card">
       <h2>Add a transaction</h2>
       <p class="muted" style="margin-top:-8px;font-size:0.85rem">Paid invoices are logged here automatically as income — use this for everything else. To clear a specific invoice that was paid outside Paystack (cash, bank transfer, etc.), use "Mark as paid" on the <a href="/admin/invoices">Invoices</a> page instead — it'll log the income here automatically, linked to that invoice.</p>
@@ -103,7 +105,7 @@
             <button type="submit" class="btn-sm">Add category</button>
           </form>
           <% if (categories.length > 0) { %>
-            <table style="margin-top:16px">
+            <table class="mt-16">
               <thead><tr><th>Name</th><th>Type</th><th>Used</th><th></th></tr></thead>
               <tbody>
                 <% categories.forEach(c => { %>
@@ -112,7 +114,7 @@
                     <td><%= c.type %></td>
                     <td><%= c.usage_count %></td>
                     <td>
-                      <details class="edit-project" style="display:inline-block;margin-top:0">
+                      <details class="edit-project inline-block mt-0">
                         <summary>Edit</summary>
                         <div class="edit-form">
                           <form method="POST" action="/admin/transactions/categories/<%= c.id %>/edit">
@@ -124,7 +126,7 @@
                         </div>
                       </details>
                       <% if (Number(c.usage_count) === 0) { %>
-                        <form method="POST" action="/admin/transactions/categories/<%= c.id %>/delete" onsubmit="return confirm('Delete this category?')" style="display:inline-block;margin-left:6px">
+                        <form class="inline-block ml-6" method="POST" action="/admin/transactions/categories/<%= c.id %>/delete" onsubmit="return confirm('Delete this category?')">
                           <button type="submit" class="btn-danger btn-sm">Delete</button>
                         </form>
                       <% } %>
@@ -140,7 +142,7 @@
       <details class="edit-project">
         <summary>Manage people &amp; entities</summary>
         <div class="edit-form">
-          <p class="muted" style="margin-top:0;font-size:0.85rem">Add someone once, then reuse them every time — even if they send money from a different number.</p>
+          <p class="muted mt-0 text-sm">Add someone once, then reuse them every time — even if they send money from a different number.</p>
           <form method="POST" action="/admin/transactions/parties">
             <label>Name
               <input type="text" name="name" placeholder="e.g. Q, Landlord, Netflix" required>
@@ -151,7 +153,7 @@
             <button type="submit" class="btn-sm">Add person / entity</button>
           </form>
           <% if (parties.length > 0) { %>
-            <table style="margin-top:16px">
+            <table class="mt-16">
               <thead><tr><th>Name</th><th>Note</th><th>Used</th><th></th></tr></thead>
               <tbody>
                 <% parties.forEach(p => { %>
@@ -160,7 +162,7 @@
                     <td class="muted"><%= p.note || '—' %></td>
                     <td><%= p.usage_count %></td>
                     <td>
-                      <details class="edit-project" style="display:inline-block;margin-top:0">
+                      <details class="edit-project inline-block mt-0">
                         <summary>Edit</summary>
                         <div class="edit-form">
                           <form method="POST" action="/admin/transactions/parties/<%= p.id %>/edit">
@@ -175,7 +177,7 @@
                         </div>
                       </details>
                       <% if (Number(p.usage_count) === 0) { %>
-                        <form method="POST" action="/admin/transactions/parties/<%= p.id %>/delete" onsubmit="return confirm('Delete this person/entity?')" style="display:inline-block;margin-left:6px">
+                        <form class="inline-block ml-6" method="POST" action="/admin/transactions/parties/<%= p.id %>/delete" onsubmit="return confirm('Delete this person/entity?')">
                           <button type="submit" class="btn-danger btn-sm">Delete</button>
                         </form>
                       <% } %>
@@ -188,14 +190,15 @@
         </div>
       </details>
     </div>
+    </details>
 
     <div class="card">
       <h2>Where it comes from / goes to</h2>
       <div class="stat-row" style="align-items:flex-start">
         <div class="stat">
-          <div class="stat-label" style="margin-bottom:10px">By category</div>
+          <div class="stat-label mb-10">By category</div>
           <% if (categoryBreakdown.length === 0) { %>
-            <p class="muted" style="font-size:0.85rem">Nothing logged yet.</p>
+            <p class="muted text-sm">Nothing logged yet.</p>
           <% } else { %>
             <% categoryBreakdown.forEach(b => { %>
               <div class="invoice-line">
@@ -208,9 +211,9 @@
           <% } %>
         </div>
         <div class="stat">
-          <div class="stat-label" style="margin-bottom:10px">By person / entity</div>
+          <div class="stat-label mb-10">By person / entity</div>
           <% if (partyBreakdown.length === 0) { %>
-            <p class="muted" style="font-size:0.85rem">Nothing logged yet.</p>
+            <p class="muted text-sm">Nothing logged yet.</p>
           <% } else { %>
             <% partyBreakdown.forEach(b => { %>
               <div class="invoice-line">
@@ -231,7 +234,7 @@
       <h2>All transactions</h2>
 
       <% if (filterCategory || filterParty) { %>
-        <p class="muted" style="font-size:0.85rem">
+        <p class="muted text-sm">
           Filtered to
           <% if (filterCategory) { %><strong><%= filterCategory.name %></strong><% } %>
           <% if (filterParty) { %><strong><%= filterParty.name %></strong><% } %>
@@ -240,7 +243,7 @@
       <% } %>
 
       <div class="filter-bar">
-        <div class="top-nav" style="margin-bottom:0">
+        <div class="top-nav mb-0">
           <a href="/admin/transactions<%= q ? '?q=' + encodeURIComponent(q) : '' %>" class="<%= !type ? 'active' : '' %>">All</a>
           <a href="/admin/transactions?type=income<%= q ? '&q=' + encodeURIComponent(q) : '' %>" class="<%= type === 'income' ? 'active' : '' %>">Income</a>
           <a href="/admin/transactions?type=expense<%= q ? '&q=' + encodeURIComponent(q) : '' %>" class="<%= type === 'expense' ? 'active' : '' %>">Expense</a>
@@ -272,7 +275,7 @@
           <tbody>
             <% transactions.forEach(t => { %>
               <tr>
-                <td><%= t.occurred_at %></td>
+                <td class="nowrap"><%= fmtDate(t.occurred_at) %></td>
                 <td>
                   <% if (t.type === 'income') { %>
                     <span class="badge badge-income">Income</span>
@@ -291,7 +294,7 @@
                 </td>
                 <td>
                   <% if (!t.invoice_id) { %>
-                    <details class="edit-project" style="display:inline-block;margin-top:0">
+                    <details class="edit-project inline-block mt-0">
                       <summary>Edit</summary>
                       <div class="edit-form">
                         <form method="POST" action="/admin/transactions/<%= t.id %>/edit">
@@ -330,7 +333,7 @@
                         </form>
                       </div>
                     </details>
-                    <form method="POST" action="/admin/transactions/<%= t.id %>/delete" onsubmit="return confirm('Delete this transaction?')" style="display:inline-block;margin-left:6px">
+                    <form class="inline-block ml-6" method="POST" action="/admin/transactions/<%= t.id %>/delete" onsubmit="return confirm('Delete this transaction?')">
                       <button type="submit" class="btn-danger btn-sm">Delete</button>
                     </form>
                   <% } %>

@@ -53,7 +53,7 @@
 
         <% if (summary) { %>
           <div class="card">
-            <h2><%= summary.dryRun ? 'Dry run' : 'Run complete' %> <span class="muted" style="font-weight:400;font-size:0.9rem">as of <%= summary.at.slice(0, 10) %></span></h2>
+            <h2><%= summary.dryRun ? 'Dry run' : 'Run complete' %> <span class="muted" style="font-weight:400;font-size:0.9rem">as of <%= fmtDate(summary.at) %></span></h2>
             <% if (summary.dryRun) { %><p class="muted">Nothing was changed and nothing was sent.</p><% } %>
             <% const groups = [
                  ['Payments found by the daily check', summary.reconciled],
@@ -76,59 +76,8 @@
           </div>
         <% } %>
 
-        <div class="card">
-          <h2>All subscriptions</h2>
-          <% if (rows.length === 0) { %>
-            <p class="empty-state">None yet. Add the first one below.</p>
-          <% } else { %>
-            <div class="table-wrap">
-            <table>
-              <thead>
-                <tr>
-                  <th>Client</th>
-                  <th>Plan</th>
-                  <th>Status</th>
-                  <th>Paid through</th>
-                  <th>Renewal</th>
-                  <th>Last check-in</th>
-                  <th></th>
-                </tr>
-              </thead>
-              <tbody>
-                <% rows.forEach(({ sub, view }) => {
-                     const seen = sub.project_last_seen_at ? Math.floor((Date.now() - new Date(sub.project_last_seen_at).getTime()) / 3600000) : null; %>
-                  <tr>
-                    <td>
-                      <div><%= sub.client_name %></div>
-                      <% if (sub.project_name) { %><div class="muted" style="font-size:0.8rem"><%= sub.project_name %></div><% } %>
-                    </td>
-                    <td><%= sub.plan_name %></td>
-                    <td>
-                      <span class="badge stage-<%= view.stageClass %>"><%= view.exempt ? view.label : view.stage %></span>
-                      <div class="muted" style="font-size:0.8rem;margin-top:3px"><%= view.exempt ? '' : view.label %></div>
-                    </td>
-                    <td><%= sub.paid_through.slice(0, 10) %></td>
-                    <td><%= money(sub.amount) %> <%= sub.currency %> / <%= intervalLabel(sub.billing_interval) %></td>
-                    <td>
-                      <% if (seen === null) { %>
-                        <span class="muted">never</span>
-                      <% } else if (seen > 72) { %>
-                        <span class="badge badge-pending" title="This app has not asked for its status in over 3 days">
-                          <%= Math.floor(seen / 24) %>d ago
-                        </span>
-                      <% } else { %>
-                        <span class="muted"><%= seen < 1 ? 'just now' : seen + 'h ago' %></span>
-                      <% } %>
-                    </td>
-                    <td><a href="/admin/subscriptions/<%= sub.id %>" class="btn btn-sm btn-secondary">Open</a></td>
-                  </tr>
-                <% }) %>
-              </tbody>
-            </table>
-            </div>
-          <% } %>
-        </div>
-
+        <details class="create-panel">
+          <summary class="btn"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg><span class="when-closed">New subscription</span><span class="when-open">Close</span></summary>
         <div class="card">
           <h2>New subscription</h2>
           <% if (clients.length === 0) { %>
@@ -191,8 +140,8 @@
               <label>Invoice this many days before it renews
                 <input type="number" name="invoiceLeadDays" min="0" max="60" placeholder="project default">
               </label>
-              <label style="flex-direction:row;align-items:center;gap:8px">
-                <input type="checkbox" name="autoInvoice" checked style="width:auto">
+              <label class="row-center">
+                <input class="w-auto" type="checkbox" name="autoInvoice" checked>
                 Create renewal invoices automatically
               </label>
               <label>Note (optional)
@@ -202,6 +151,61 @@
             </form>
           <% } %>
         </div>
+        </details>
+
+        <div class="card">
+          <h2>All subscriptions</h2>
+          <% if (rows.length === 0) { %>
+            <p class="empty-state">None yet. Use New subscription above.</p>
+          <% } else { %>
+            <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Client</th>
+                  <th>Plan</th>
+                  <th>Status</th>
+                  <th>Paid through</th>
+                  <th>Renewal</th>
+                  <th>Last check-in</th>
+                  <th></th>
+                </tr>
+              </thead>
+              <tbody>
+                <% rows.forEach(({ sub, view }) => {
+                     const seen = sub.project_last_seen_at ? Math.floor((Date.now() - new Date(sub.project_last_seen_at).getTime()) / 3600000) : null; %>
+                  <tr>
+                    <td>
+                      <div><%= sub.client_name %></div>
+                      <% if (sub.project_name) { %><div class="muted text-xs"><%= sub.project_name %></div><% } %>
+                    </td>
+                    <td><%= sub.plan_name %></td>
+                    <td>
+                      <span class="badge stage-<%= view.stageClass %>"><%= view.exempt ? view.label : view.stage %></span>
+                      <div class="muted" style="font-size:0.8rem;margin-top:3px"><%= view.exempt ? '' : view.label %></div>
+                    </td>
+                    <td><%= fmtDate(sub.paid_through) %></td>
+                    <td><%= money(sub.amount) %> <%= sub.currency %> / <%= intervalLabel(sub.billing_interval) %></td>
+                    <td>
+                      <% if (seen === null) { %>
+                        <span class="muted">never</span>
+                      <% } else if (seen > 72) { %>
+                        <span class="badge badge-pending" title="This app has not asked for its status in over 3 days">
+                          <%= Math.floor(seen / 24) %>d ago
+                        </span>
+                      <% } else { %>
+                        <span class="muted"><%= seen < 1 ? 'just now' : seen + 'h ago' %></span>
+                      <% } %>
+                    </td>
+                    <td><a href="/admin/subscriptions/<%= sub.id %>" class="btn btn-sm btn-secondary">Open</a></td>
+                  </tr>
+                <% }) %>
+              </tbody>
+            </table>
+            </div>
+          <% } %>
+        </div>
+
 
         <script>
           // Only the chosen client's projects are offered, and the "new project" fields
@@ -235,8 +239,8 @@
             <label>Pretend today is (dry run only, optional)
               <input type="date" name="asOf">
             </label>
-            <label style="flex-direction:row;align-items:center;gap:8px">
-              <input type="checkbox" name="dry" style="width:auto">
+            <label class="row-center">
+              <input class="w-auto" type="checkbox" name="dry">
               Dry run: show what would happen, change nothing
             </label>
             <button type="submit" class="btn-secondary">Run now</button>

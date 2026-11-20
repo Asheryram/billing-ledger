@@ -39,13 +39,13 @@
 
         <div class="card">
           <div class="card-head-row">
-            <h2 style="margin:0">Money in and out, <%= month.label %></h2>
+            <h2 class="m-0">Money in and out, <%= month.label %></h2>
             <div class="month-nav">
               <a href="/admin/running-costs?month=<%= month.prev %>" class="btn btn-secondary btn-sm">&larr; Earlier</a>
               <% if (month.next) { %><a href="/admin/running-costs?month=<%= month.next %>" class="btn btn-secondary btn-sm">Later &rarr;</a><% } %>
             </div>
           </div>
-          <p class="muted" style="font-size:0.85rem">For each project: what its client paid you this month, what you paid its providers, and what you kept.</p>
+          <p class="muted text-sm">For each project: what its client paid you this month, what you paid its providers, and what you kept.</p>
           <% if (byProject.length === 0) { %>
             <p class="empty-state">No money in or out for any project this month.</p>
           <% } else { %>
@@ -55,11 +55,11 @@
                 <tbody>
                   <% byProject.forEach(row => { %>
                     <tr>
-                      <td><a href="/admin/clients/<%= row.client_id %>"><%= row.name %></a><div class="muted" style="font-size:0.8rem"><%= row.client_name %></div></td>
+                      <td><a href="/admin/clients/<%= row.client_id %>"><%= row.name %></a><div class="muted text-xs"><%= row.client_name %></div></td>
                       <td><%= money(row.paidIn) %> <%= currency %></td>
                       <td>
                         <%= money(row.paidOut) %> <%= currency %>
-                        <% if (row.waiting > 0) { %><div class="badge badge-pending" style="margin-top:4px"><%= row.waiting %> still to pay</div><% } %>
+                        <% if (row.waiting > 0) { %><div class="badge badge-pending mt-4"><%= row.waiting %> still to pay</div><% } %>
                       </td>
                       <td><strong style="color:<%= row.kept >= 0 ? 'var(--success)' : 'var(--danger)' %>"><%= money(row.kept) %> <%= currency %></strong></td>
                     </tr>
@@ -80,8 +80,8 @@
                 <tbody>
                   <% passOn.forEach(inv => { %>
                     <tr>
-                      <td><strong><%= String(inv.paid_at).slice(0, 10) %></strong><div class="muted" style="font-size:0.8rem"><%= inv.invoice_number %></div></td>
-                      <td><%= inv.description || 'One-time item' %><div class="muted" style="font-size:0.8rem"><%= inv.client_name %></div></td>
+                      <td><strong><%= fmtDate(inv.paid_at) %></strong><div class="muted text-xs"><%= inv.invoice_number %></div></td>
+                      <td><%= inv.description || 'One-time item' %><div class="muted text-xs"><%= inv.client_name %></div></td>
                       <td><%= money(inv.amount) %> <%= inv.currency %></td>
                       <td>
                         <details class="edit-project">
@@ -120,17 +120,17 @@
                     <tr>
                       <td>
                         <strong><%= b.due %></strong>
-                        <div class="muted" style="font-size:0.8rem"><%= b.state === 'overdue' ? `${-b.days} day${b.days === -1 ? '' : 's'} overdue` : b.days === 0 ? 'today' : `in ${b.days} day${b.days === 1 ? '' : 's'}` %></div>
+                        <div class="muted text-xs"><%= b.state === 'overdue' ? `${-b.days} day${b.days === -1 ? '' : 's'} overdue` : b.days === 0 ? 'today' : `in ${b.days} day${b.days === 1 ? '' : 's'}` %></div>
                       </td>
                       <td><%= b.sub.provider_name || 'Provider' %></td>
-                      <td><a href="/admin/subscriptions/<%= b.sub.id %>"><%= b.sub.plan_name %></a><div class="muted" style="font-size:0.8rem"><%= b.sub.client_name %><%= b.sub.project_name ? ' / ' + b.sub.project_name : '' %></div></td>
-                      <td><%= money(b.cost) %> <%= b.sub.currency %><div class="muted" style="font-size:0.8rem">client pays <%= money(b.sub.amount) %>, you keep <%= money(b.margin) %></div></td>
+                      <td><a href="/admin/subscriptions/<%= b.sub.id %>"><%= b.sub.plan_name %></a><div class="muted text-xs"><%= b.sub.client_name %><%= b.sub.project_name ? ' / ' + b.sub.project_name : '' %></div></td>
+                      <td><%= money(b.cost) %> <%= b.sub.currency %><div class="muted text-xs">client pays <%= money(b.sub.amount) %>, you keep <%= money(b.margin) %></div></td>
                       <td>
                         <% if (b.covered) { %>
                           <span class="badge badge-paid">Yes</span>
                         <% } else { %>
                           <span class="badge badge-pending">Not yet</span>
-                          <div class="muted" style="font-size:0.8rem">you would pay this from your own pocket</div>
+                          <div class="muted text-xs">you would pay this from your own pocket</div>
                         <% } %>
                       </td>
                       <td>
@@ -168,7 +168,7 @@
                 <tbody>
                   <% payments.forEach(p => { %>
                     <tr>
-                      <td><%= String(p.paid_at).slice(0, 10) %></td>
+                      <td><%= fmtDate(p.paid_at) %></td>
                       <td><%= p.provider_name || 'Provider' %></td>
                       <td><%= p.plan_name %> <span class="muted">(<%= p.client_name %>)</span></td>
                       <td><%= money(p.amount) %> <%= p.currency %></td>

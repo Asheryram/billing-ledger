@@ -67,7 +67,7 @@
         <div class="card">
           <h2>Account credit</h2>
           <% if (error) { %><p class="badge badge-canceled" style="display:block;padding:10px 12px;margin-bottom:12px"><%= error %></p><% } %>
-          <p class="muted" style="margin-top:0">Overpayments land here, and so does any credit you give. It pays the client's invoices automatically, oldest first, and is never counted as income twice.</p>
+          <p class="muted mt-0">Overpayments land here, and so does any credit you give. It pays the client's invoices automatically, oldest first, and is never counted as income twice.</p>
           <details class="edit-project">
             <summary>Give credit</summary>
             <div class="edit-form">
@@ -89,8 +89,8 @@
                 <tbody>
                   <% creditEntries.forEach(entry => { %>
                     <tr>
-                      <td><%= String(entry.created_at).slice(0, 10) %></td>
-                      <td><%= { overpayment: 'Overpayment', credit_note: 'Credit given', applied: 'Used on an invoice', returned: 'Returned' }[entry.kind] || entry.kind %><% if (entry.note) { %><div class="muted" style="font-size:0.8rem"><%= entry.note %></div><% } %></td>
+                      <td><%= fmtDate(entry.created_at) %></td>
+                      <td><%= { overpayment: 'Overpayment', credit_note: 'Credit given', applied: 'Used on an invoice', returned: 'Returned' }[entry.kind] || entry.kind %><% if (entry.note) { %><div class="muted text-xs"><%= entry.note %></div><% } %></td>
                       <td><%= entry.amount < 0 ? '-' : '+' %><%= money(Math.abs(entry.amount)) %> <%= entry.currency %></td>
                     </tr>
                   <% }) %>
@@ -111,7 +111,7 @@
                   <div class="project-row-title"><%= p.name %></div>
                   <div class="project-row-meta">
                     <span class="status-pill status-<%= p.status %>"><%= p.status.replace('_', ' ') %></span>
-                    <% if (p.link) { %><a href="<%= p.link %>" target="_blank" rel="noopener" class="muted" style="font-size:0.85rem">Open link &#8599;</a><% } %>
+                    <% if (p.link) { %><a href="<%= p.link %>" target="_blank" rel="noopener" class="muted text-sm">Open link &#8599;</a><% } %>
                   </div>
                 </div>
                 <p class="muted" style="margin:8px 0 0;font-size:0.85rem">
@@ -211,7 +211,7 @@ LICENSE_PUBLIC_KEY=<%= publicKey %></pre>
                   <div class="project-row-title"><a href="/admin/subscriptions/<%= sub.id %>"><%= sub.plan_name %></a> <span class="muted" style="font-weight:400;font-size:0.85rem"><%= sub.project_name ? '(' + sub.project_name + ')' : '(no project)' %></span></div>
                   <div class="project-row-meta">
                     <span class="badge stage-<%= view.stageClass %>"><%= view.exempt ? view.label : view.stage %></span>
-                    <span class="muted" style="font-size:0.85rem">paid through <%= sub.paid_through.slice(0, 10) %></span>
+                    <span class="muted text-sm">paid through <%= fmtDate(sub.paid_through) %></span>
                   </div>
                 </div>
               </div>

@@ -13,6 +13,8 @@
       <div class="container">
         <h1>Clients</h1>
 
+        <details class="create-panel"<%= error ? " open" : "" %>>
+          <summary class="btn"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg><span class="when-closed">New client</span><span class="when-open">Close</span></summary>
         <div class="card">
           <h2>New client</h2>
           <% if (error) { %><p class="error"><%= error %></p><% } %>
@@ -29,6 +31,7 @@
             <button type="submit">Add client</button>
           </form>
         </div>
+        </details>
 
         <div class="card">
           <h2>All clients</h2>
@@ -49,13 +52,13 @@
               </thead>
               <tbody>
                 <% clients.forEach(c => { %>
-                  <tr>
+                  <tr data-href="/admin/clients/<%= c.id %>">
                     <td>
                       <div class="client-row">
                         <span class="avatar"><%= c.name.charAt(0).toUpperCase() %></span>
                         <div>
                           <div><%= c.name %></div>
-                          <div class="muted" style="font-size:0.8rem"><%= c.email %></div>
+                          <div class="muted text-xs"><%= c.email %></div>
                         </div>
                       </div>
                     </td>

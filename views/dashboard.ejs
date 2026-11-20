@@ -11,17 +11,20 @@
     <%- include('partials/sidebar', { active: 'invoices' }) %>
     <main class="app-main">
       <div class="container">
-        <h1>Invoices</h1>
+        <% const firstRun = invoices.length === 0 && !status && !q; %>
+        <div class="page-head">
+          <h1>Invoices</h1>
+        </div>
 
-        <div class="card">
+        <div class="card stat-card">
           <div class="stat-row">
             <div class="stat">
               <div class="stat-label">Total paid</div>
-              <div class="stat-value"><%= money(stats.total_paid) %> <%= currency %></div>
+              <div class="stat-value"><%= money(stats.total_paid) %> <span class="stat-unit"><%= currency %></span></div>
             </div>
             <div class="stat">
               <div class="stat-label">Outstanding</div>
-              <div class="stat-value"><%= money(stats.total_outstanding) %> <%= currency %></div>
+              <div class="stat-value"><%= money(stats.total_outstanding) %> <span class="stat-unit"><%= currency %></span></div>
             </div>
             <div class="stat">
               <div class="stat-label">Invoices</div>
@@ -30,86 +33,85 @@
           </div>
         </div>
 
-        <div class="card">
-          <h2>New invoice</h2>
-          <% if (clients.length === 0) { %>
-            <p class="muted">You need at least one client before you can create an invoice.
-              <a href="/admin/clients">Add a client</a>.</p>
-          <% } else { %>
-            <form method="POST" action="/admin/invoices">
-              <label>Client
-                <select name="clientId" required>
-                  <option value="">Select a client…</option>
-                  <% clients.forEach(c => { %>
-                    <option value="<%= c.id %>"><%= c.name %> (<%= c.email %>)</option>
-                  <% }) %>
-                </select>
-              </label>
-              <label>Project (optional)
-                <select name="projectId">
-                  <option value="">No project</option>
-                  <% projects.forEach(p => { %>
-                    <option value="<%= p.id %>"><%= p.client_name %> — <%= p.name %></option>
-                  <% }) %>
-                </select>
-              </label>
-              <label>What's this for?
-                <input type="text" name="description" placeholder="e.g. Website design — March invoice">
-              </label>
-              <label>Amount
-                <input type="number" name="amount" min="1" step="0.01" required>
-              </label>
-              <label>Currency
-                <select name="currency"><% currencies().forEach(c => { %><option value="<%= c %>"><%= c %></option><% }) %></select>
-              </label>
-              <details class="edit-project">
-                <summary>One-time item with a due date (optional)</summary>
-                <div class="edit-form">
-                  <p class="muted" style="margin-top:0;font-size:0.82rem">Give it a due date and the client gets reminders before and after it. Tick the box below and, if it is left unpaid, it can limit the project's app like an overdue subscription. Needs a project.</p>
-                  <label>Due date
-                    <input type="date" name="dueDate">
+        <%# The form folds away: the list below is what gets used day to day. It starts open
+            only when there is nothing in the list yet. %>
+        <details class="create-panel" id="new-invoice"<%= firstRun ? ' open' : '' %>>
+          <summary class="btn">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+            <span class="when-closed">New invoice</span><span class="when-open">Close</span>
+          </summary>
+          <div class="card">
+            <h2>New invoice</h2>
+            <% if (clients.length === 0) { %>
+              <p class="muted">You need at least one client before you can create an invoice.
+                <a href="/admin/clients">Add a client</a>.</p>
+            <% } else { %>
+              <form method="POST" action="/admin/invoices">
+                <div class="form-grid">
+                  <label>Client
+                    <select name="clientId" required>
+                      <option value="">Select a client…</option>
+                      <% clients.forEach(c => { %>
+                        <option value="<%= c.id %>"><%= c.name %> (<%= c.email %>)</option>
+                      <% }) %>
+                    </select>
                   </label>
-                  <label style="display:flex;gap:8px;align-items:center">
-                    <input type="checkbox" name="pausesProject" value="1" style="width:auto">
-                    If unpaid, it can limit the project's app
+                  <label>Project (optional)
+                    <select name="projectId">
+                      <option value="">No project</option>
+                      <% projects.forEach(p => { %>
+                        <option value="<%= p.id %>"><%= p.client_name %> — <%= p.name %></option>
+                      <% }) %>
+                    </select>
                   </label>
-                  <label style="display:flex;gap:8px;align-items:center">
-                    <input type="checkbox" name="showInApp" value="1" style="width:auto">
-                    Show it in the client's app, with a pay button
+                  <label class="span-2">What's this for?
+                    <input type="text" name="description" placeholder="e.g. Website design — March invoice">
                   </label>
-                  <label style="display:flex;gap:8px;align-items:center">
-                    <input type="checkbox" name="passOn" value="1" style="width:auto">
-                    I pay a provider out of this (remind me once the client pays)
+                  <label>Amount
+                    <input type="number" name="amount" min="1" step="0.01" required inputmode="decimal">
                   </label>
-                  <label>Grace days after the due date
-                    <input type="number" name="graceDays" min="0" max="365" placeholder="project default (7)">
-                  </label>
-                  <label>Split into monthly installments (1 means one payment)
-                    <input type="number" name="installments" min="1" max="24" value="1">
-                  </label>
-                  <label>Fully paused after (days after the due date)
-                    <input type="number" name="suspendAfterDays" min="0" max="365" placeholder="project default (30)">
+                  <label>Currency
+                    <select name="currency"><% currencies().forEach(c => { %><option value="<%= c %>"><%= c %></option><% }) %></select>
                   </label>
                 </div>
-              </details>
-              <label style="display:flex;gap:8px;align-items:center">
-                <input type="checkbox" name="emailNow" value="1" checked style="width:auto">
-                Email it to the client now (with the pay link)
-              </label>
-              <button type="submit">Create invoice &amp; get link</button>
-            </form>
-          <% } %>
-        </div>
+                <details class="edit-project">
+                  <summary>One-time item with a due date (optional)</summary>
+                  <div class="edit-form">
+                    <p class="muted text-sm mt-0">Give it a due date and the client gets reminders before and after it. Tick the box below and, if it is left unpaid, it can limit the project's app like an overdue subscription. Needs a project.</p>
+                    <div class="form-grid">
+                      <label>Due date
+                        <input type="date" name="dueDate">
+                      </label>
+                      <label>Split into monthly installments (1 means one payment)
+                        <input type="number" name="installments" min="1" max="24" value="1">
+                      </label>
+                      <label>Grace days after the due date
+                        <input type="number" name="graceDays" min="0" max="365" placeholder="project default (7)">
+                      </label>
+                      <label>Fully paused after (days after the due date)
+                        <input type="number" name="suspendAfterDays" min="0" max="365" placeholder="project default (30)">
+                      </label>
+                    </div>
+                    <label class="check"><input type="checkbox" name="pausesProject" value="1"> If unpaid, it can limit the project's app</label>
+                    <label class="check"><input type="checkbox" name="showInApp" value="1"> Show it in the client's app, with a pay button</label>
+                    <label class="check"><input type="checkbox" name="passOn" value="1"> I pay a provider out of this (remind me once the client pays)</label>
+                  </div>
+                </details>
+                <label class="check"><input type="checkbox" name="emailNow" value="1" checked> Email it to the client now (with the pay link)</label>
+                <button type="submit">Create invoice &amp; get link</button>
+              </form>
+            <% } %>
+          </div>
+        </details>
 
         <div class="card">
-          <h2>All invoices</h2>
           <% if (typeof err !== 'undefined' && err) { %>
-            <p class="badge badge-canceled" style="display:block;padding:10px 12px;margin-bottom:12px"><%= err %></p>
+            <p class="error"><%= err %></p>
           <% } %>
 
           <% const qSuffix = q ? '&q=' + encodeURIComponent(q) : ''; %>
           <div class="filter-bar">
-            <div class="top-nav" style="margin-bottom:0">
+            <div class="top-nav">
               <a href="/admin/invoices<%= q ? '?q=' + encodeURIComponent(q) : '' %>" class="<%= !status ? 'active' : '' %>">All</a>
               <a href="/admin/invoices?status=pending<%= qSuffix %>" class="<%= status === 'pending' ? 'active' : '' %>">Pending</a>
               <a href="/admin/invoices?status=paid<%= qSuffix %>" class="<%= status === 'paid' ? 'active' : '' %>">Paid</a>
@@ -118,7 +120,7 @@
             </div>
             <form method="GET" action="/admin/invoices" class="search-form">
               <% if (status) { %><input type="hidden" name="status" value="<%= status %>"><% } %>
-              <input type="search" name="q" value="<%= q %>" placeholder="Search client, reference, description…">
+              <input type="search" name="q" value="<%= q %>" placeholder="Search client, reference, description…" aria-label="Search invoices">
               <button type="submit" class="btn-secondary btn-sm">Search</button>
               <% if (status || q) { %><a href="/admin/invoices" class="btn-secondary btn-sm">Clear</a><% } %>
             </form>
@@ -128,53 +130,46 @@
             <p class="empty-state"><% if (status || q) { %>No invoices match this filter.<% } else { %>No invoices yet. Create one above.<% } %></p>
           <% } else { %>
             <div class="table-wrap">
-            <table>
+            <table class="list-table invoice-table">
               <thead>
                 <tr>
-                  <th>Reference</th>
+                  <th>Invoice</th>
                   <th>Client</th>
-                  <th>Description</th>
-                  <th>Amount</th>
+                  <th class="num">Amount</th>
                   <th>Status</th>
-                  <th>Link</th>
-                  <th></th>
+                  <th><span class="sr-only">Actions</span></th>
                 </tr>
               </thead>
               <tbody>
                 <% invoices.forEach(inv => { %>
-                  <tr>
-                    <td><a href="/admin/invoices/<%= inv.id %>"><strong><%= inv.invoice_number %></strong></a></td>
-                    <td>
+                  <% const overdue = inv.status === 'pending' && inv.due_date && new Date(inv.due_date).getTime() < Date.now(); %>
+                  <tr data-href="/admin/invoices/<%= inv.id %>">
+                    <td class="cell-ref">
+                      <a href="/admin/invoices/<%= inv.id %>" class="row-link"><%= inv.invoice_number %></a>
+                      <div class="cell-sub"><%= inv.description || '—' %></div>
+                      <% if (inv.waived_reason) { %><div class="cell-sub">Waived: <%= inv.waived_reason %></div><% } %>
+                    </td>
+                    <td class="cell-client">
                       <% if (inv.client_id) { %>
-                        <div><a href="/admin/clients/<%= inv.client_id %>"><%= inv.client_name %></a></div>
+                        <a href="/admin/clients/<%= inv.client_id %>" class="quiet-link"><%= inv.client_name %></a>
                       <% } else { %>
-                        <div><%= inv.client_name %></div>
+                        <%= inv.client_name %>
                       <% } %>
-                      <div class="muted" style="font-size:0.8rem"><%= inv.client_email %></div>
+                      <div class="cell-sub"><%= inv.client_email %></div>
                     </td>
-                    <td>
-                      <%= inv.description || '—' %>
-                      <% if (!inv.subscription_id && inv.due_date) { %>
-                        <div class="muted" style="font-size:0.8rem">One-time, due <%= String(inv.due_date).slice(0, 10) %><%= Number(inv.pauses_project) === 1 ? ', can limit the app if unpaid' : '' %></div>
-                      <% } %>
-                      <% if (inv.waived_reason) { %>
-                        <div class="muted" style="font-size:0.8rem">Waived: <%= inv.waived_reason %></div>
-                      <% } %>
-                    </td>
-                    <td>
-                      <%= money(inv.amount) %> <%= inv.currency %>
+                    <td class="num cell-amount">
+                      <span class="nowrap"><%= money(inv.amount) %> <span class="muted"><%= inv.currency %></span></span>
                       <% if (Number(inv.tax_amount) > 0) { %>
-                        <div class="muted" style="font-size:0.8rem">includes <%= inv.tax_name %> <%= money(inv.tax_amount) %></div>
+                        <div class="cell-sub">incl. <%= inv.tax_name %> <%= money(inv.tax_amount) %></div>
                       <% } %>
                       <% if (inv.status === 'pending' && Number(inv.amount_paid) > 0) { %>
-                        <div class="muted" style="font-size:0.8rem"><%= money(inv.amount_paid) %> paid, <%= money(inv.amount - inv.amount_paid) %> still owed</div>
+                        <div class="cell-sub"><%= money(inv.amount - inv.amount_paid) %> still owed</div>
                       <% } %>
                       <% if (Number(inv.refunded_amount) > 0) { %>
-                        <div class="muted" style="font-size:0.8rem"><%= money(inv.refunded_amount) %> refunded</div>
+                        <div class="cell-sub"><%= money(inv.refunded_amount) %> refunded</div>
                       <% } %>
                     </td>
-                    <td>
-                      <% const overdue = inv.status === 'pending' && inv.due_date && new Date(inv.due_date).getTime() < Date.now(); %>
+                    <td class="cell-status">
                       <% if (inv.status === 'refunded') { %>
                         <span class="badge badge-canceled">Refunded</span>
                       <% } else if (inv.status === 'paid' && inv.waived_reason) { %>
@@ -191,23 +186,24 @@
                         <span class="badge badge-pending">Pending</span>
                       <% } %>
                       <% if (inv.status === 'pending' && inv.due_date) { %>
-                        <div class="muted" style="font-size:0.78rem;margin-top:4px"><%= overdue ? 'was due' : 'due' %> <%= String(inv.due_date).slice(0, 10) %></div>
+                        <div class="cell-sub nowrap<%= overdue ? ' text-danger' : '' %>"><%= overdue ? 'was due' : 'due' %> <%= fmtDate(inv.due_date) %></div>
+                      <% } %>
+                      <% if (!inv.subscription_id && inv.due_date && Number(inv.pauses_project) === 1) { %>
+                        <div class="cell-sub">can limit the app</div>
                       <% } %>
                     </td>
-                    <td style="min-width:220px">
-                      <a href="/pay/<%= inv.id %>/print" target="_blank" rel="noopener" class="muted" style="font-size:0.8rem;display:inline-block;margin-bottom:4px"><%= inv.status === 'paid' ? 'Receipt' : 'Printable invoice' %> &#8599;</a>
-                      <% if (inv.status === 'pending') { %>
-                        <div class="link-row">
-                          <input type="text" readonly value="<%= baseUrl %>/pay/<%= inv.id %>" onclick="this.select()">
-                          <button type="button" class="btn-secondary btn-sm" onclick="copyLink(this)">Copy</button>
-                        </div>
-                      <% } else { %>
-                        <span class="muted">—</span>
-                      <% } %>
-                    </td>
-                    <td>
-                      <%# Every action lives on the invoice's own page now, one clear form each. %>
-                      <a href="/admin/invoices/<%= inv.id %>" class="btn btn-sm"><%= inv.status === 'pending' ? 'Open' : 'View' %></a>
+                    <td class="cell-actions">
+                      <div class="row-actions">
+                        <% if (inv.status === 'pending') { %>
+                          <button type="button" class="btn-icon" data-copy="<%= baseUrl %>/pay/<%= inv.id %>" title="Copy pay link" aria-label="Copy pay link">
+                            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>
+                          </button>
+                        <% } %>
+                        <a href="/pay/<%= inv.id %>/print" target="_blank" rel="noopener" class="btn-icon" title="<%= inv.status === 'paid' ? 'Receipt' : 'Printable invoice' %>" aria-label="<%= inv.status === 'paid' ? 'Receipt' : 'Printable invoice' %>">
+                          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 6 2 18 2 18 9"/><path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"/><rect x="6" y="14" width="12" height="8"/></svg>
+                        </a>
+                        <svg class="row-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="9 18 15 12 9 6"/></svg>
+                      </div>
                     </td>
                   </tr>
                 <% }) %>
@@ -220,16 +216,5 @@
     </main>
   </div>
 
-  <script>
-    function copyLink(btn) {
-      const input = btn.previousElementSibling;
-      input.select();
-      navigator.clipboard.writeText(input.value).then(() => {
-        const original = btn.textContent;
-        btn.textContent = 'Copied!';
-        setTimeout(() => { btn.textContent = original; }, 1500);
-      });
-    }
-  </script>
 </body>
 </html>

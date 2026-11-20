@@ -23,24 +23,24 @@
             <div class="stat">
               <div class="stat-label">Status</div>
               <div class="stat-value"><span class="badge stage-<%= view.stageClass %>"><%= view.exempt ? view.label : view.stage %></span></div>
-              <% if (!view.exempt) { %><div class="muted" style="margin-top:4px"><%= view.label %></div><% } %>
+              <% if (!view.exempt) { %><div class="muted mt-4"><%= view.label %></div><% } %>
             </div>
             <div class="stat">
               <div class="stat-label">Due</div>
-              <div class="stat-value"><%= view.dueAt.slice(0, 10) %></div>
+              <div class="stat-value"><%= fmtDate(view.dueAt) %></div>
             </div>
             <div class="stat">
               <div class="stat-label">Grace ends</div>
-              <div class="stat-value"><%= view.graceEndsAt.slice(0, 10) %></div>
+              <div class="stat-value"><%= fmtDate(view.graceEndsAt) %></div>
             </div>
             <div class="stat">
               <div class="stat-label">Suspended from</div>
-              <div class="stat-value"><%= view.suspendsAt.slice(0, 10) %></div>
+              <div class="stat-value"><%= fmtDate(view.suspendsAt) %></div>
             </div>
             <div class="stat">
               <div class="stat-label">Renewal</div>
               <div class="stat-value"><%= money(sub.amount) %> <%= currency %></div>
-              <div class="muted" style="margin-top:4px"><%= intervalLabel(sub.billing_interval) %></div>
+              <div class="muted mt-4"><%= intervalLabel(sub.billing_interval) %></div>
             </div>
           </div>
           <% if (sub.mode !== 'auto') { %>
@@ -50,7 +50,7 @@
             </p>
           <% } %>
           <% if (sub.courtesy_until && new Date(sub.courtesy_until) > new Date(sub.paid_through)) { %>
-            <p class="muted" style="margin-top:10px">Courtesy extension active until <%= sub.courtesy_until.slice(0, 10) %>.</p>
+            <p class="muted" style="margin-top:10px">Courtesy extension active until <%= fmtDate(sub.courtesy_until) %>.</p>
           <% } %>
         </div>
 
@@ -108,13 +108,13 @@ LICENSE_PUBLIC_KEY=<%= publicKey %></pre>
             <details class="edit-project" open>
               <summary>Reactivate</summary>
               <div class="edit-form">
-                <p class="muted"><% if (sub.ends_at) { %>Cancelled: it ends (or ended) on <%= sub.ends_at.slice(0, 10) %>, and then <%= sub.end_effect === 'pause' ? 'the app pauses' : 'it stops counting' %>.<% } else { %>Cancelled.<% } %> Bring it back from a date it is already paid up to, or bill it from today.</p>
+                <p class="muted"><% if (sub.ends_at) { %>Cancelled: it ends (or ended) on <%= fmtDate(sub.ends_at) %>, and then <%= sub.end_effect === 'pause' ? 'the app pauses' : 'it stops counting' %>.<% } else { %>Cancelled.<% } %> Bring it back from a date it is already paid up to, or bill it from today.</p>
                 <form method="POST" action="/admin/subscriptions/<%= sub.id %>/reactivate">
                   <label>Paid up to (leave blank to bill from today)
                     <input type="date" name="paidThrough">
                   </label>
-                  <label style="display:flex;gap:8px;align-items:center">
-                    <input type="checkbox" name="billNow" value="1" style="width:auto">
+                  <label class="row-center">
+                    <input class="w-auto" type="checkbox" name="billNow" value="1">
                     Invoice the next period now
                   </label>
                   <label>Reactivation fee (<%= currency %>, optional)
@@ -135,7 +135,7 @@ LICENSE_PUBLIC_KEY=<%= publicKey %></pre>
                 <form method="POST" action="/admin/subscriptions/<%= sub.id %>/cancel" onsubmit="return confirm('Cancel this subscription?')">
                   <label>Ends
                     <select name="when">
-                      <option value="term_end">When the paid time runs out (<%= view.dueAt.slice(0, 10) %>)</option>
+                      <option value="term_end">When the paid time runs out (<%= fmtDate(view.dueAt) %>)</option>
                       <option value="now">Now</option>
                     </select>
                   </label>
@@ -158,11 +158,11 @@ LICENSE_PUBLIC_KEY=<%= publicKey %></pre>
           <% } %>
 
           <details class="edit-project" <%= sub.next_amount ? 'open' : '' %>>
-            <summary>Change price<%= sub.next_amount ? ` (to ${money(sub.next_amount)} from ${sub.next_amount_from.slice(0, 10)})` : '' %></summary>
+            <summary>Change price<%= sub.next_amount ? ` (to ${money(sub.next_amount)} from ${fmtDate(sub.next_amount_from)})` : '' %></summary>
             <div class="edit-form">
               <% if (sub.next_amount) { %>
-                <p><strong><%= money(sub.amount) %> <%= sub.currency %></strong> now, <strong><%= money(sub.next_amount) %> <%= sub.currency %></strong> from <strong><%= sub.next_amount_from.slice(0, 10) %></strong>. The client has been told.</p>
-                <form method="POST" action="/admin/subscriptions/<%= sub.id %>/price/cancel" style="margin-bottom:12px">
+                <p><strong><%= money(sub.amount) %> <%= sub.currency %></strong> now, <strong><%= money(sub.next_amount) %> <%= sub.currency %></strong> from <strong><%= fmtDate(sub.next_amount_from) %></strong>. The client has been told.</p>
+                <form class="mb-12" method="POST" action="/admin/subscriptions/<%= sub.id %>/price/cancel">
                   <input type="hidden" name="reason" value="canceled from the subscription page">
                   <button type="submit" class="btn-secondary btn-sm">Call off this change</button>
                 </form>
@@ -174,7 +174,7 @@ LICENSE_PUBLIC_KEY=<%= publicKey %></pre>
                 </label>
                 <label>From
                   <select name="when">
-                    <option value="next">The next renewal (<%= sub.paid_through.slice(0, 10) %>)</option>
+                    <option value="next">The next renewal (<%= fmtDate(sub.paid_through) %>)</option>
                     <option value="date">A later date</option>
                   </select>
                 </label>
@@ -203,8 +203,8 @@ LICENSE_PUBLIC_KEY=<%= publicKey %></pre>
                 <label>Their next bill to you
                   <input type="date" name="providerNextDue" value="<%= sub.provider_next_due ? sub.provider_next_due.slice(0, 10) : '' %>">
                 </label>
-                <label style="display:flex;gap:8px;align-items:center">
-                  <input type="checkbox" name="clientPaysProvider" value="1" style="width:auto" <%= Number(sub.client_pays_provider) ? 'checked' : '' %>>
+                <label class="row-center">
+                  <input class="w-auto" type="checkbox" name="clientPaysProvider" value="1" <%= Number(sub.client_pays_provider) ? 'checked' : '' %>>
                   The client pays the provider directly (not on your Running costs)
                 </label>
                 <button type="submit" class="btn-sm">Save provider cost</button>
@@ -236,7 +236,7 @@ LICENSE_PUBLIC_KEY=<%= publicKey %></pre>
 
           <% if (sub.mode === 'paused') { %>
             <details class="edit-project" open>
-              <summary>Paused<%= sub.pause_until ? ` until ${sub.pause_until.slice(0, 10)}` : '' %></summary>
+              <summary>Paused<%= sub.pause_until ? ` until ${fmtDate(sub.pause_until)}` : '' %></summary>
               <div class="edit-form">
                 <p class="muted">Nothing is billed or limited while paused. Time already paid for is kept for afterwards.</p>
                 <form method="POST" action="/admin/subscriptions/<%= sub.id %>/resume">
@@ -379,8 +379,8 @@ LICENSE_PUBLIC_KEY=<%= publicKey %></pre>
                     <% projects.forEach(p => { %><option value="<%= p.id %>" <%= p.id === sub.project_id ? 'selected' : '' %>><%= p.name %></option><% }) %>
                   </select>
                 </label>
-                <label style="flex-direction:row;align-items:center;gap:8px">
-                  <input type="checkbox" name="autoInvoice" <%= sub.auto_invoice ? 'checked' : '' %> style="width:auto">
+                <label class="row-center">
+                  <input class="w-auto" type="checkbox" name="autoInvoice" <%= sub.auto_invoice ? 'checked' : '' %>>
                   Create renewal invoices automatically
                 </label>
                 <label>Note
@@ -404,7 +404,7 @@ LICENSE_PUBLIC_KEY=<%= publicKey %></pre>
                 <% invoices.forEach(inv => { %>
                   <tr>
                     <td><%= inv.invoice_number %></td>
-                    <td><%= inv.period_start ? inv.period_start.slice(0, 10) + ' to ' + inv.period_end.slice(0, 10) : '—' %></td>
+                    <td><%= inv.period_start ? fmtDate(inv.period_start) + ' to ' + fmtDate(inv.period_end) : '—' %></td>
                     <td><%= money(inv.amount) %> <%= inv.currency %></td>
                     <td>
                       <% if (inv.status === 'paid') { %><span class="badge badge-paid">Paid</span>
@@ -441,7 +441,7 @@ LICENSE_PUBLIC_KEY=<%= publicKey %></pre>
               <tbody>
                 <% events.forEach(e => { %>
                   <tr>
-                    <td class="muted" style="white-space:nowrap"><%= e.at.slice(0, 16).replace('T', ' ') %></td>
+                    <td class="muted nowrap"><%= e.at.slice(0, 16).replace('T', ' ') %></td>
                     <td><%= e.kind.replace(/_/g, ' ') %></td>
                     <td><%= e.detail %></td>
                   </tr>
