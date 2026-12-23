@@ -1,6 +1,7 @@
 {
   "name": "paystack-invoices",
   "version": "1.0.0",
+  "license": "MIT",
   "description": "Simple payment-collection app: create invoices as admin, send clients a link, they pay via Paystack.",
   "main": "src/server.js",
   "engines": {
